@@ -1415,13 +1415,17 @@ with tab_stats_km:
         else:
             stats_membres['Sexe'] = '❓ Non renseigné'
             
-        stats_membres = stats_membres.sort_values(by=['Km_Parcourus', 'Nom_Membre'], ascending=[False, True])
+       stats_membres = stats_membres.sort_values(by=['Km_Parcourus', 'Nom_Membre'], ascending=[False, True]).reset_index(drop=True)
+        
+        # Création de la colonne Classement (1, 2, 3...)
+        podium_emojis = {1: "🥇 1", 2: "🥈 2", 3: "🥉 3"}
+        stats_membres.insert(0, 'Classement', [podium_emojis.get(i, str(i)) for i in range(1, len(stats_membres) + 1)])
         
         stats_display = stats_membres.rename(columns={
             'Nom_Membre': 'Membre',
             'Courses_Totales': 'Nb Courses Terminées',
             'Km_Parcourus': 'Distance Totale (km)'
-        })[['Membre', 'Sexe', 'Nb Courses Terminées', 'Distance Totale (km)']]
+        })[['Classement', 'Membre', 'Sexe', 'Nb Courses Terminées', 'Distance Totale (km)']]
         
         stats_display['Distance Totale (km)'] = stats_display['Distance Totale (km)'].round(1)
         
