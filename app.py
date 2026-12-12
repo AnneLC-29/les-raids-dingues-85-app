@@ -817,7 +817,7 @@ with tab_agenda:
         
         col_ag1, col_ag2, col_ag3 = st.columns(3)
         with col_ag1:
-            st.metric("🏁 Prochaines courses avec RD", len(df_agenda))
+            st.metric("🏁 Prochaines courses avec un Raid Dingues 85 inscrit", len(df_agenda))
         with col_ag2:
             st.metric("👥 Total dossards engagés", int(df_agenda["Inscrits RD"].sum()))
         with col_ag3:
