@@ -44,7 +44,7 @@ DEPTS_NAMES = {
     "973": "Guyane", "974": "La Réunion", "976": "Mayotte"
 }
 
-# --- CHARGEMENT GEOJSON DÉPARTEMENTS (API OFFICIELLE + MIROIRS) ---
+# --- CHARGEMENT GEOJSON DÉPARTEMENTS ---
 @st.cache_data(ttl=3600)
 def load_geojson_depts():
     urls = [
@@ -78,7 +78,6 @@ def parse_french_date(val):
     s = str(val).strip()
     if not s or s.lower() in ['nan', 'none', 'nat']:
         return pd.NaT
-    # Gestion des dates multiples (ex: "27 & 28/03/2027", "16-17/01/2027", "15-18/07/2027")
     m = re.search(r'(\d{1,2})\s*(?:&|-|et|au)\s*(\d{1,2})/(\d{1,2})/(\d{4})', s, flags=re.IGNORECASE)
     if m:
         d1, d2, mo, yr = m.groups()
@@ -86,7 +85,6 @@ def parse_french_date(val):
             return pd.Timestamp(year=int(yr), month=int(mo), day=int(d1))
         except Exception:
             pass
-    # Date standard JJ/MM/AAAA
     m2 = re.search(r'(\d{1,2})/(\d{1,2})/(\d{4})', s)
     if m2:
         d, mo, yr = m2.groups()
@@ -102,12 +100,10 @@ def extract_dept_code(row):
             val = str(row[col]).strip()
             if not val or '#N/A' in val.upper():
                 continue
-            # Recherche entre parenthèses ex: (85) ou (2A)
             m = re.search(r'\(([0-9]{2,3}|2[ABab])\)', val)
             if m:
                 code = m.group(1).upper()
                 return code.zfill(2) if code.isdigit() and len(code) == 1 else code
-            # Recherche au début ex: "85 - VENDEE"
             m2 = re.match(r'^([0-9]{2,3}|2[ABab])\b', val)
             if m2:
                 code = m2.group(1).upper()
@@ -196,13 +192,15 @@ def load_all_data():
     if dfs_courses:
         df_c = pd.concat(dfs_courses, ignore_index=True)
     else:
-        df_c = pd.DataFrame(columns=['Date', 'Nom de la course', 'Catégorie', 'Lieu', 'Département', 'Détail', 'Date inscription', 'Lien', 'Lien Web'])
+        df_c = pd.DataFrame(columns=['Date', 'Nom de la course', 'Catégorie', 'Lieu', 'Département', 'Détail', 'Date inscription', 'Lien', 'Lien Web', 'Annee_Sheet'])
 
     for req_col in ['Date', 'Nom de la course', 'Catégorie', 'Lieu', 'Département', 'Détail', 'Date inscription', 'Lien', 'Lien Web', 'Affiche']:
         if req_col not in df_c.columns:
             df_c[req_col] = ""
+    if 'Annee_Sheet' not in df_c.columns:
+        df_c['Annee_Sheet'] = "2026"
 
-    df_c['Date_dt'] = df_c['Date'].apply(parse_french_date)
+    df_c['Date_dt'] = pd.to_datetime(df_c['Date'].apply(parse_french_date), errors='coerce')
     df_c['Annee'] = df_c['Date_dt'].dt.year.fillna(pd.to_numeric(df_c['Annee_Sheet'], errors='coerce')).fillna(2026).astype(int).astype(str)
     df_c['Course_Key'] = df_c['Nom de la course'].apply(normalize_course_key)
     df_c['Dept_Code'] = df_c.apply(extract_dept_code, axis=1)
@@ -228,58 +226,22 @@ def load_all_data():
         if col not in df_p.columns:
             df_p[col] = ""
 
-    df_p['Date_dt'] = df_p['Date'].apply(parse_french_date)
+    df_p['Date_dt'] = pd.to_datetime(df_p['Date'].apply(parse_french_date), errors='coerce')
     df_p['Annee'] = df_p['Date_dt'].dt.year.fillna(2026).astype(int).astype(str)
     df_p['Course_Key'] = df_p['Nom_Course'].apply(normalize_course_key)
     df_p['Km_Calc'] = df_p['Distance'].apply(parse_km_from_distance)
 
-    # Chargement MEMBRES (concaténation des adhérents 2026 + 2027 sans doublons)
-    membres_dict = {}  # clé normalisée (minuscules) -> affichage propre
-
-    def ajouter_membre(nom_brut):
-        s = re.sub(r'\s+', ' ', str(nom_brut).strip())
-        if not s or s.lower() in ['nan', 'none', '#n/a', 'course non trouvée', 'nom', 'prénom', 'prenom']:
-            return
-        cle = s.lower()
-        if cle not in membres_dict:
-            membres_dict[cle] = s
-
-    for sheet_m in ["MEMBRES", "Adhérents 2026", "Adhérents 2027", "MEMBRES 2026", "MEMBRES 2027", "2026", "2027"]:
-        try:
-            df_m = conn.read(worksheet=sheet_m, ttl=0)
-            if df_m is None or df_m.empty:
-                continue
-
-            # Cas 1 : onglet dédié aux membres / adhérents
-            if "membre" in sheet_m.lower() or "adh" in sheet_m.lower():
-                col_nom = next((c for c in df_m.columns if str(c).strip().lower() in ["nom", "nom_membre", "adhérent", "adherent"]), None)
-                col_prenom = next((c for c in df_m.columns if str(c).strip().lower() in ["prénom", "prenom"]), None)
-                if col_nom and col_prenom:
-                    for _, r_m in df_m.iterrows():
-                        n_val = str(r_m[col_nom]).strip() if pd.notna(r_m[col_nom]) else ""
-                        p_val = str(r_m[col_prenom]).strip() if pd.notna(r_m[col_prenom]) else ""
-                        ajouter_membre(f"{n_val} {p_val}")
-                else:
-                    # Lit toutes les colonnes contenant des noms (ex: col A = 2026, col B = 2027)
-                    for col_m in df_m.columns:
-                        for val in df_m[col_m].dropna():
-                            ajouter_membre(val)
-
-            # Cas 2 : colonne adhérents/membres présente dans les onglets 2026 ou 2027
-            else:
-                for col_m in df_m.columns:
-                    cl = str(col_m).strip().lower()
-                    if any(k in cl for k in ["adhérent", "adherent", "membre"]):
-                        for val in df_m[col_m].dropna():
-                            ajouter_membre(val)
-        except Exception:
-            continue
-
-    # Complément avec les participations déjà enregistrées pour n'oublier personne
-    for val in df_p['Nom_Membre'].dropna():
-        ajouter_membre(val)
-
-    membres = sorted(membres_dict.values(), key=lambda x: x.lower())
+    # Chargement MEMBRES
+    try:
+        df_m = conn.read(worksheet="MEMBRES", ttl=0)
+        if df_m is not None and not df_m.empty:
+            first_col = df_m.columns[0]
+            membres = sorted(df_m[first_col].dropna().astype(str).str.strip().unique().tolist())
+            membres = [m for m in membres if m and m.lower() != 'nan']
+        else:
+            membres = []
+    except Exception:
+        membres = sorted(df_p['Nom_Membre'].dropna().astype(str).str.strip().unique().tolist())
 
     return df_c, df_p, df_p_raw, membres
 
@@ -303,20 +265,124 @@ else:
     df_participations = df_participations_all[df_participations_all['Annee'] == choix_saison].copy()
     titre_annees = choix_saison
 
-# --- NAVIGATION PAR ONGLETS (OPTIMISÉE MOBILE & USAGE CLUB) ---
-tab_agenda, tab_fiche, tab_cal, tab_carte, tab_membre, tab_classement, tab_stats_glob, tab_ajout = st.tabs([
+# --- NAVIGATION PAR ONGLETS ---
+tab_fiche, tab_agenda, tab_cal, tab_carte, tab_membre, tab_classement, tab_stats_glob = st.tabs([
+    "📋 Fiche Course & Participation",
     "🏃 Agenda Club",
-    "📋 Fiche Course",
-    "📅 Calendrier",
-    "🗺️ Carte",
+    "📅 Calendrier Mensuel",
+    "🗺️ Carte des courses",
     "👤 Fiche Membre",
     "🏆 Classement Km",
-    "📊 Stats",
-    "➕ Proposer une course"
+    "📊 Statistiques Globales"
 ])
 
 # ==============================================================================
-# TAB 1 : AGENDA CLUB (PROCHAINES COURSES AVEC PARTICIPANTS REGROUPÉS PAR DISTANCE)
+# TAB 1 : FICHE COURSE & PARTICIPATION
+# ==============================================================================
+with tab_fiche:
+    st.subheader(f"📋 Consulter une course & s'inscrire au suivi ({titre_annees})")
+    
+    courses_triees = df_courses.sort_values(by=['Date_dt', 'Nom de la course'], na_position='last').reset_index(drop=True)
+    liste_labels = courses_triees['Label_Unique'].tolist()
+
+    if not liste_labels:
+        st.warning("Aucune course disponible pour cette sélection.")
+    else:
+        default_idx = 0
+        query_course = st.query_params.get("course", "")
+        if query_course and query_course in liste_labels:
+            default_idx = liste_labels.index(query_course)
+
+        col_f_search1, col_f_search2 = st.columns([2, 1])
+        with col_f_search1:
+            selected_label = st.selectbox("🔎 Choisis une course :", liste_labels, index=default_idx)
+        with col_f_search2:
+            filtre_dept = st.selectbox(
+                "Filtrer par département :", 
+                ["Tous"] + sorted(courses_triees['Dept_Code'].dropna().unique().tolist())
+            )
+            if filtre_dept != "Tous":
+                sub_labels = courses_triees[courses_triees['Dept_Code'] == filtre_dept]['Label_Unique'].tolist()
+                if sub_labels:
+                    selected_label = st.selectbox("Courses filtrées :", sub_labels)
+
+        course_info = courses_triees[courses_triees['Label_Unique'] == selected_label].iloc[0]
+
+        col_det1, col_det2 = st.columns([2, 1])
+        with col_det1:
+            st.markdown(f"### 🏁 {course_info['Nom de la course']}")
+            st.markdown(f"**📅 Date :** {course_info['Date']}  |  **📍 Lieu :** {course_info['Lieu']}")
+            st.markdown(f"**🏷️ Discipline :** {course_info['Catégorie']}  |  **📏 Distances / Détails :** {course_info['Détail'] if str(course_info['Détail']).strip() else 'Non précisé'}")
+            
+            date_inscr_val = str(course_info.get('Date inscription', '')).strip()
+            if date_inscr_val and date_inscr_val.lower() not in ['nan', 'none', '0']:
+                st.markdown(f"**🗓️ Ouverture / Infos inscriptions :** {date_inscr_val}")
+
+            url_c, statut_c = get_lien_info_row(course_info)
+            if statut_c == "url":
+                st.link_button("🌐 Accéder au site / inscriptions organisateur", url_c)
+            elif statut_c == "complet":
+                st.error("🛑 Course affichée COMPLET chez l'organisateur.")
+            elif statut_c == "clos":
+                st.warning("🔒 Inscriptions closes.")
+
+        with col_det2:
+            affiche_url = str(course_info.get('Affiche', '')).strip()
+            if affiche_url.startswith('http://') or affiche_url.startswith('https://'):
+                st.image(affiche_url, caption="Affiche de l'épreuve", use_container_width=True)
+
+        st.divider()
+
+        inscrits_course = df_participations_all[
+            (df_participations_all['Course_Key'] == course_info['Course_Key']) &
+            (df_participations_all['Annee'] == course_info['Annee'])
+        ].copy()
+
+        st.markdown(f"#### 👥 Membres Raids Dingues annoncés ({len(inscrits_course)})")
+        if inscrits_course.empty:
+            st.info("Aucun membre annoncé sur cette course pour le moment. Sois le premier à t'inscrire ci-dessous !")
+        else:
+            st.dataframe(
+                inscrits_course[['Nom_Membre', 'Distance', 'Statut', 'Resultat']],
+                hide_index=True,
+                use_container_width=True
+            )
+
+        st.markdown("#### 🙋‍♂️ J'y vais ! (Ajouter ma participation au suivi)")
+        with st.form("form_participation_fiche", clear_on_submit=True):
+            col_p1, col_p2, col_p3 = st.columns([1.5, 1, 1])
+            with col_p1:
+                membre_p = st.selectbox("Membre :", liste_membres) if liste_membres else st.text_input("Prénom et Nom :")
+            with col_p2:
+                dist_p = st.text_input("Distance (ex : 15 km, 42 km, x) :", value="x")
+            with col_p3:
+                statut_p = st.selectbox("Statut :", ["Inscrit", "Intéressé", "Finisher", "Bénévole"])
+            
+            res_p = st.text_input("Résultat / Chrono / Commentaire (optionnel) :")
+            submit_p = st.form_submit_button("✅ Enregistrer ma participation", use_container_width=True)
+
+            if submit_p and membre_p:
+                new_row_p = pd.DataFrame([{
+                    "Horodatage": datetime.now().strftime("%d/%m/%Y %H:%M"),
+                    "Date": str(course_info['Date']),
+                    "Lieu": str(course_info['Lieu']),
+                    "Nom_Membre": str(membre_p),
+                    "Nom_Course": str(course_info['Nom de la course']),
+                    "Distance": str(dist_p),
+                    "Statut": str(statut_p),
+                    "Resultat": str(res_p)
+                }])
+                df_upd_p = pd.concat([df_participations_raw, new_row_p], ignore_index=True)
+                cols_drop = [c for c in ['Km_Calc', 'Course_Key', 'Date_dt', 'Annee'] if c in df_upd_p.columns]
+                if cols_drop:
+                    df_upd_p = df_upd_p.drop(columns=cols_drop)
+                conn.update(worksheet="PARTICIPATIONS", data=df_upd_p)
+                st.cache_data.clear()
+                st.success(f"Participation enregistrée pour **{membre_p}** sur **{course_info['Nom de la course']}** !")
+                st.rerun()
+
+# ==============================================================================
+# TAB 2 : AGENDA CLUB
 # ==============================================================================
 with tab_agenda:
     st.subheader(f"🏃 Prochaines sorties au programme ({titre_annees})")
@@ -384,7 +450,7 @@ with tab_agenda:
             })
 
     if not agenda_rows:
-        st.info("Aucune course à venir avec des membres annoncés pour le moment. Utilise l'onglet **Fiche Course** !")
+        st.info("Aucune course à venir avec des membres annoncés pour le moment. Utilise l'onglet **Fiche Course & Participation** !")
     else:
         df_agenda = pd.DataFrame(agenda_rows).sort_values(by=["Date_obj", "Nom de la course"], ascending=[True, True]).reset_index(drop=True)
         
@@ -527,111 +593,6 @@ with tab_agenda:
                 st.rerun()
 
 # ==============================================================================
-# TAB 2 : FICHE COURSE & PARTICIPATION
-# ==============================================================================
-with tab_fiche:
-    st.subheader(f"📋 Consulter une course & s'inscrire au suivi ({titre_annees})")
-    
-    courses_triees = df_courses.sort_values(by=['Date_dt', 'Nom de la course'], na_position='last').reset_index(drop=True)
-    liste_labels = courses_triees['Label_Unique'].tolist()
-
-    if not liste_labels:
-        st.warning("Aucune course disponible pour cette sélection.")
-    else:
-        default_idx = 0
-        query_course = st.query_params.get("course", "")
-        if query_course and query_course in liste_labels:
-            default_idx = liste_labels.index(query_course)
-
-        col_f_search1, col_f_search2 = st.columns([2, 1])
-        with col_f_search1:
-            selected_label = st.selectbox("🔎 Choisis une course :", liste_labels, index=default_idx)
-        with col_f_search2:
-            filtre_dept = st.selectbox(
-                "Filtrer par département :", 
-                ["Tous"] + sorted(courses_triees['Dept_Code'].dropna().unique().tolist())
-            )
-            if filtre_dept != "Tous":
-                sub_labels = courses_triees[courses_triees['Dept_Code'] == filtre_dept]['Label_Unique'].tolist()
-                if sub_labels:
-                    selected_label = st.selectbox("Courses filtrées :", sub_labels)
-
-        course_info = courses_triees[courses_triees['Label_Unique'] == selected_label].iloc[0]
-
-        col_det1, col_det2 = st.columns([2, 1])
-        with col_det1:
-            st.markdown(f"### 🏁 {course_info['Nom de la course']}")
-            st.markdown(f"**📅 Date :** {course_info['Date']}  |  **📍 Lieu :** {course_info['Lieu']}")
-            st.markdown(f"**🏷️ Discipline :** {course_info['Catégorie']}  |  **📏 Distances / Détails :** {course_info['Détail'] if str(course_info['Détail']).strip() else 'Non précisé'}")
-            
-            date_inscr_val = str(course_info.get('Date inscription', '')).strip()
-            if date_inscr_val and date_inscr_val.lower() not in ['nan', 'none', '0']:
-                st.markdown(f"**🗓️ Ouverture / Infos inscriptions :** {date_inscr_val}")
-
-            url_c, statut_c = get_lien_info_row(course_info)
-            if statut_c == "url":
-                st.link_button("🌐 Accéder au site / inscriptions organisateur", url_c)
-            elif statut_c == "complet":
-                st.error("🛑 Course affichée COMPLET chez l'organisateur.")
-            elif statut_c == "clos":
-                st.warning("🔒 Inscriptions closes.")
-
-        with col_det2:
-            affiche_url = str(course_info.get('Affiche', '')).strip()
-            if affiche_url.startswith('http://') or affiche_url.startswith('https://'):
-                st.image(affiche_url, caption="Affiche de l'épreuve", use_container_width=True)
-
-        st.divider()
-
-        inscrits_course = df_participations_all[
-            (df_participations_all['Course_Key'] == course_info['Course_Key']) &
-            (df_participations_all['Annee'] == course_info['Annee'])
-        ].copy()
-
-        st.markdown(f"#### 👥 Membres Raids Dingues annoncés ({len(inscrits_course)})")
-        if inscrits_course.empty:
-            st.info("Aucun membre annoncé sur cette course pour le moment. Sois le premier à t'inscrire ci-dessous !")
-        else:
-            st.dataframe(
-                inscrits_course[['Nom_Membre', 'Distance', 'Statut', 'Resultat']],
-                hide_index=True,
-                use_container_width=True
-            )
-
-        st.markdown("#### 🙋‍♂️ J'y vais ! (Ajouter ma participation au suivi)")
-        with st.form("form_participation_fiche", clear_on_submit=True):
-            col_p1, col_p2, col_p3 = st.columns([1.5, 1, 1])
-            with col_p1:
-                membre_p = st.selectbox("Membre :", liste_membres) if liste_membres else st.text_input("Prénom et Nom :")
-            with col_p2:
-                dist_p = st.text_input("Distance (ex : 15 km, 42 km, x) :", value="x")
-            with col_p3:
-                statut_p = st.selectbox("Statut :", ["Inscrit", "Intéressé", "Finisher", "Bénévole"])
-            
-            res_p = st.text_input("Résultat / Chrono / Commentaire (optionnel) :")
-            submit_p = st.form_submit_button("✅ Enregistrer ma participation", use_container_width=True)
-
-            if submit_p and membre_p:
-                new_row_p = pd.DataFrame([{
-                    "Horodatage": datetime.now().strftime("%d/%m/%Y %H:%M"),
-                    "Date": str(course_info['Date']),
-                    "Lieu": str(course_info['Lieu']),
-                    "Nom_Membre": str(membre_p),
-                    "Nom_Course": str(course_info['Nom de la course']),
-                    "Distance": str(dist_p),
-                    "Statut": str(statut_p),
-                    "Resultat": str(res_p)
-                }])
-                df_upd_p = pd.concat([df_participations_raw, new_row_p], ignore_index=True)
-                cols_drop = [c for c in ['Km_Calc', 'Course_Key', 'Date_dt', 'Annee'] if c in df_upd_p.columns]
-                if cols_drop:
-                    df_upd_p = df_upd_p.drop(columns=cols_drop)
-                conn.update(worksheet="PARTICIPATIONS", data=df_upd_p)
-                st.cache_data.clear()
-                st.success(f"Participation enregistrée pour **{membre_p}** sur **{course_info['Nom de la course']}** !")
-                st.rerun()
-
-# ==============================================================================
 # TAB 3 : CALENDRIER MENSUEL
 # ==============================================================================
 with tab_cal:
@@ -758,7 +719,7 @@ with tab_classement:
         st.dataframe(df_rank, use_container_width=True)
 
 # ==============================================================================
-# TAB 7 : STATISTIQUES GLOBALES (AVEC CARTE DES DÉPARTEMENTS VISITÉS CORRIGÉE)
+# TAB 7 : STATISTIQUES GLOBALES
 # ==============================================================================
 with tab_stats_glob:
     st.subheader(f"📊 Statistiques Récapitulatives (Événements courus à date — {titre_annees})")
@@ -780,7 +741,6 @@ with tab_stats_glob:
     col_s_left, col_s_right = st.columns(2)
 
     with col_s_left:
-        # 1. Nombre de manifestations par mois
         df_ev_uniques = df_merged_stats.drop_duplicates(subset=['Course_Key', 'Annee', 'Date']).copy()
         df_ev_uniques['Mois_Num'] = df_ev_uniques['Date_dt'].dt.month
         mois_fr = {
@@ -801,7 +761,6 @@ with tab_stats_glob:
 
         st.write("")
 
-        # 2. Lieu des courses (Départements à date) — Conservation de Code_Dept pour la carte
         df_depts = df_ev_uniques['Dept_Code'].dropna().value_counts().reset_index()
         df_depts.columns = ['Code_Dept', 'Nombre de courses']
         df_depts['Lieu des courses'] = df_depts['Code_Dept'].apply(
@@ -817,7 +776,6 @@ with tab_stats_glob:
         st.dataframe(df_depts[['Lieu des courses', 'Nombre de courses']], hide_index=True, use_container_width=True)
 
     with col_s_right:
-        # 3. Participants & Kilomètres par manifestation
         col_p_t, col_p_m1, col_p_m2 = st.columns([2, 1, 1])
         with col_p_t:
             st.write("#### 👥 Participants & Kilomètres par manifestation (à date)")
@@ -839,7 +797,6 @@ with tab_stats_glob:
 
         st.write("")
 
-        # 4. Carte des départements visités
         st.write("#### 🗺️ Carte des départements visités")
         if df_depts.empty:
             st.info("Aucun département visité à date sur cette sélection.")
@@ -870,78 +827,3 @@ with tab_stats_glob:
                 st.plotly_chart(fig_visites, use_container_width=True)
             except Exception as e:
                 st.warning(f"Impossible de charger la carte des départements : {e}")
-
-# ==============================================================================
-# TAB 8 : PROPOSER L'AJOUT D'UNE COURSE
-# ==============================================================================
-with tab_ajout:
-    st.subheader("➕ Proposer l'ajout d'une course au calendrier")
-    st.caption("Une course manque au programme ? Renseigne ses informations ci-dessous pour l'ajouter directement dans la base du club.")
-    
-    with st.form("form_ajout_course", clear_on_submit=True):
-        col_a1, col_a2 = st.columns([2, 1])
-        with col_a1:
-            new_nom = st.text_input("Nom de la course * (ex : Trail des Loups)")
-        with col_a2:
-            new_date_obj = st.date_input("Date de l'épreuve *", format="DD/MM/YYYY")
-            
-        col_a3, col_a4 = st.columns([1.5, 1])
-        with col_a3:
-            new_lieu = st.text_input("Ville et département * (ex : CHANTONNAY (85))")
-        with col_a4:
-            types_dispo = [
-                "TRAIL", "COURSE NATURE", "COURSE SUR ROUTE", 
-                "COURSE D'ORIENTATION", "RAID NATURE", "TRIATHLON", 
-                "BACKYARD", "HYROX", "AUTRE"
-            ]
-            new_type = st.selectbox("Type de course *", types_dispo)
-            
-        col_a5, col_a6 = st.columns([1.5, 1])
-        with col_a5:
-            new_detail = st.text_input("Distances / Détails (ex : 10, 20 ou 35 km)")
-        with col_a6:
-            new_date_inscr = st.text_input("Ouverture inscriptions / Statut (optionnel)")
-            
-        new_lien_web = st.text_input("Lien du site officiel ou Klikego / Chrono-Start (optionnel)")
-        
-        submitted_course = st.form_submit_button("✅ Enregistrer la course dans le calendrier", use_container_width=True)
-        
-        if submitted_course:
-            if not new_nom.strip() or not new_lieu.strip():
-                st.error("⚠️ Merci de renseigner au minimum le **Nom** et le **Lieu** de la course.")
-            else:
-                annee_cible = str(new_date_obj.year)
-                onglet_cible = "2027" if annee_cible == "2027" else "2026"
-                date_str_fr = new_date_obj.strftime("%d/%m/%Y")
-                
-                try:
-                    df_exist = conn.read(worksheet=onglet_cible, ttl=0)
-                    row_dict = {}
-                    for c in df_exist.columns:
-                        c_low = str(c).strip().lower()
-                        if c_low == "date":
-                            row_dict[c] = date_str_fr
-                        elif "nom" in c_low:
-                            row_dict[c] = new_nom.strip()
-                        elif "type" in c_low:
-                            row_dict[c] = new_type
-                        elif "lieu" in c_low:
-                            row_dict[c] = new_lieu.strip().upper()
-                        elif "détail" in c_low or "detail" in c_low:
-                            row_dict[c] = new_detail.strip()
-                        elif "inscription" in c_low:
-                            row_dict[c] = new_date_inscr.strip()
-                        elif "web" in c_low or "url" in c_low:
-                            row_dict[c] = new_lien_web.strip()
-                        elif c_low == "lien":
-                            row_dict[c] = "Lien d'inscription" if new_lien_web.strip() else ""
-                        else:
-                            row_dict[c] = ""
-                            
-                    df_updated_c = pd.concat([df_exist, pd.DataFrame([row_dict])], ignore_index=True)
-                    conn.update(worksheet=onglet_cible, data=df_updated_c)
-                    st.cache_data.clear()
-                    st.success(f"🎉 La course **{new_nom.strip()}** ({date_str_fr}) a bien été ajoutée à l'onglet **{onglet_cible}** !")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Erreur lors de l'enregistrement dans l'onglet {onglet_cible} : {e}")
