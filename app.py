@@ -279,7 +279,7 @@ def load_all_data():
     for val in df_p['Nom_Membre'].dropna():
         ajouter_membre(val)
 
-    membres = sorted(membres_dict.values(), key=lambda x: x.lower())))
+    membres = sorted(membres_dict.values(), key=lambda x: x.lower()))
 
     return df_c, df_p, df_p_raw, membres
 
