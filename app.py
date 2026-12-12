@@ -104,6 +104,28 @@ def strip_accents(text):
     text = ''.join(c for c in text if unicodedata.category(c) != 'Mn')
     return text.strip().upper()
 
+def format_nom_prenom(nom_str, prenom_str=None):
+    """Formate en 'NOM Prénom' (NOM en majuscules, Prénom avec initiale majuscule même composé)."""
+    def cap_prenom(p):
+        # Gère les prénoms simples et composés avec tiret ou espace (ex: Jean-François)
+        return re.sub(r"([a-zA-ZÀ-ÿ]+)", lambda m: m.group(1).capitalize(), str(p).strip())
+
+    if prenom_str is not None:
+        nom_clean = str(nom_str).strip().upper()
+        prenom_clean = cap_prenom(prenom_str)
+        return f"{nom_clean} {prenom_clean}".strip()
+
+    raw = re.sub(r'\s+', ' ', str(nom_str).strip())
+    if not raw or raw.lower() in ["nan", "none"]:
+        return ""
+    parts = raw.split(' ')
+    if len(parts) == 1:
+        return parts[0].upper()
+    # Le dernier mot est le prénom, tout ce qui précède est le NOM (y compris noms composés ex: LE COZ)
+    nom_clean = " ".join(parts[:-1]).upper()
+    prenom_clean = cap_prenom(parts[-1])
+    return f"{nom_clean} {prenom_clean}"
+
 def clean_course_key(text):
     if not isinstance(text, str):
         return ""
@@ -386,6 +408,7 @@ df_courses = df_courses_raw[df_courses_raw['Annee'].isin(saisons_selectionnees)]
 df_participations = df_participations_raw[df_participations_raw['Annee'].isin(saisons_selectionnees)].copy()
 
 # Lecture de l'onglet MEMBRES (avec dédoublonnage strict)
+# Lecture de l'onglet MEMBRES (formatage strict NOM Prénom + dédoublonnage)
 df_membres_clean = pd.DataFrame()
 membres_uniques = {}
 try:
@@ -396,14 +419,12 @@ try:
         col_sexe_m = next((c for c in df_membres.columns if "SEXE" in strip_accents(str(c))), None)
 
         if col_prenom_m:
-            df_membres['Nom_Complet'] = (
-                df_membres[col_nom_m].fillna("").astype(str).str.strip() + " " +
-                df_membres[col_prenom_m].fillna("").astype(str).str.strip()
-            ).str.strip()
+            df_membres['Nom_Complet'] = df_membres.apply(
+                lambda r: format_nom_prenom(r[col_nom_m], r[col_prenom_m]), axis=1
+            )
         else:
-            df_membres['Nom_Complet'] = df_membres[col_nom_m].fillna("").astype(str).str.strip()
+            df_membres['Nom_Complet'] = df_membres[col_nom_m].apply(format_nom_prenom)
 
-        df_membres['Nom_Complet'] = df_membres['Nom_Complet'].str.replace(r'\s+', ' ', regex=True)
         df_membres = df_membres[~df_membres['Nom_Complet'].str.lower().isin(["", "nan", "none"])].copy()
         df_membres['Key_Match'] = df_membres['Nom_Complet'].apply(strip_accents)
 
@@ -421,13 +442,18 @@ try:
 except Exception:
     pass
 
-# Complément automatique depuis PARTICIPATIONS si un inscrit n'est pas encore dans MEMBRES
+# Complément + normalisation de l'affichage dans PARTICIPATIONS
 if "Nom_Membre" in df_participations_raw.columns:
     for m_part in df_participations_raw["Nom_Membre"].dropna().astype(str).str.strip():
-        m_clean_str = re.sub(r'\s+', ' ', m_part).strip()
-        k = strip_accents(m_clean_str)
+        m_fmt = format_nom_prenom(m_part)
+        k = strip_accents(m_fmt)
         if k and k not in ["", "NAN", "NONE", "COURSE NON TROUVEE"] and k not in membres_uniques:
-            membres_uniques[k] = m_clean_str
+            membres_uniques[k] = m_fmt
+
+    # Uniformise aussi le nom dans les tableaux affichés (Agenda, Fiche Course, Classement...)
+    df_participations["Nom_Membre"] = df_participations["Nom_Membre"].apply(
+        lambda x: membres_uniques.get(strip_accents(format_nom_prenom(x)), format_nom_prenom(x))
+    )
 
 liste_membres = sorted(membres_uniques.values(), key=lambda x: strip_accents(x))
 
