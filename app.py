@@ -73,8 +73,8 @@ DEPTS_NAMES = {
     "80": "Somme", "81": "Tarn", "82": "Tarn-et-Garonne", "83": "Var", "84": "Vaucluse",
     "85": "Vendée", "86": "Vienne", "87": "Haute-Vienne", "88": "Vosges", "89": "Yonne",
     "90": "Territoire de Belfort", "91": "Essonne", "92": "Hauts-de-Seine", "93": "Seine-Saint-Denis",
-    "94": "Val-de-Marne", "95": "Val-d'Oise", "971": "Guadeloupe", "972": "Martinique", "973": "Guyane",
-    "974": "La Réunion", "976": "Mayotte"
+    "94": "Val-de-Marne", "95": "Val-d'Oise", "971": "Guadeloupe", "972": "Martinique",
+    "973": "Guyane", "974": "La Réunion", "976": "Mayotte"
 }
 
 PAYS_CODES = {
@@ -385,17 +385,51 @@ st.write(f"Saison {titre_annees} — Calendrier, Carte & Suivi des membres")
 df_courses = df_courses_raw[df_courses_raw['Annee'].isin(saisons_selectionnees)].sort_values(by='Date_dt').copy()
 df_participations = df_participations_raw[df_participations_raw['Annee'].isin(saisons_selectionnees)].copy()
 
-# Lecture de l'onglet MEMBRES
+# Lecture de l'onglet MEMBRES (avec dédoublonnage strict)
 df_membres_clean = pd.DataFrame()
+membres_uniques = {}
 try:
     df_membres = conn.read(worksheet="MEMBRES", ttl=10)
-    df_membres['Nom_Complet'] = df_membres['NOM'].astype(str).str.strip() + " " + df_membres['Prénom'].astype(str).str.strip()
-    df_membres['Sexe_Clean'] = df_membres['Sexe'].astype(str).str.strip().str.upper()
-    df_membres['Key_Match'] = df_membres['Nom_Complet'].apply(strip_accents)
-    df_membres_clean = df_membres[['Key_Match', 'Sexe_Clean']].drop_duplicates().copy()
-    liste_membres = sorted(df_membres['Nom_Complet'].dropna().unique().tolist())
+    if df_membres is not None and not df_membres.empty:
+        col_nom_m = next((c for c in df_membres.columns if str(c).strip().upper() == "NOM"), df_membres.columns[0])
+        col_prenom_m = next((c for c in df_membres.columns if "PRENOM" in strip_accents(str(c))), None)
+        col_sexe_m = next((c for c in df_membres.columns if "SEXE" in strip_accents(str(c))), None)
+
+        if col_prenom_m:
+            df_membres['Nom_Complet'] = (
+                df_membres[col_nom_m].fillna("").astype(str).str.strip() + " " +
+                df_membres[col_prenom_m].fillna("").astype(str).str.strip()
+            ).str.strip()
+        else:
+            df_membres['Nom_Complet'] = df_membres[col_nom_m].fillna("").astype(str).str.strip()
+
+        df_membres['Nom_Complet'] = df_membres['Nom_Complet'].str.replace(r'\s+', ' ', regex=True)
+        df_membres = df_membres[~df_membres['Nom_Complet'].str.lower().isin(["", "nan", "none"])].copy()
+        df_membres['Key_Match'] = df_membres['Nom_Complet'].apply(strip_accents)
+
+        if col_sexe_m:
+            df_membres['Sexe_Clean'] = df_membres[col_sexe_m].fillna("").astype(str).str.strip().str.upper()
+        else:
+            df_membres['Sexe_Clean'] = ""
+
+        df_membres_clean = df_membres[['Key_Match', 'Sexe_Clean']].drop_duplicates(subset=['Key_Match']).copy()
+
+        for _, rm in df_membres.iterrows():
+            k = rm['Key_Match']
+            if k and k not in membres_uniques:
+                membres_uniques[k] = rm['Nom_Complet']
 except Exception:
-    liste_membres = sorted(df_participations["Nom_Membre"].dropna().unique().tolist()) if "Nom_Membre" in df_participations.columns else []
+    pass
+
+# Complément automatique depuis PARTICIPATIONS si un inscrit n'est pas encore dans MEMBRES
+if "Nom_Membre" in df_participations_raw.columns:
+    for m_part in df_participations_raw["Nom_Membre"].dropna().astype(str).str.strip():
+        m_clean_str = re.sub(r'\s+', ' ', m_part).strip()
+        k = strip_accents(m_clean_str)
+        if k and k not in ["", "NAN", "NONE", "COURSE NON TROUVEE"] and k not in membres_uniques:
+            membres_uniques[k] = m_clean_str
+
+liste_membres = sorted(membres_uniques.values(), key=lambda x: strip_accents(x))
 
 MOIS_FR = {
     1: "Janvier", 2: "Février", 3: "Mars", 4: "Avril", 5: "Mai", 6: "Juin",
@@ -551,7 +585,6 @@ def query_ban_strict(ville_q, dept):
 
 def get_coords_expert(lieu_str, row=None):
     """Résout les coordonnées GPS avec vérification stricte du département et support international."""
-    # 1. Priorité absolue : colonne GPS manuelle dans Google Sheets (ex: 46.6705, -1.4265)
     lat_ov, lon_ov = parse_gps_override(row)
     if lat_ov is not None and lon_ov is not None:
         return lat_ov, lon_ov, "📍 Colonne GPS (Sheet)"
@@ -565,18 +598,15 @@ def get_coords_expert(lieu_str, row=None):
     if not key_norm or key_norm.startswith('?') or key_norm.startswith('#'):
         return None, None, "❌ Lieu inconnu (??)"
     
-    # 2. Base de référence interne vérifiée (ville + pays)
     if (key_norm, pays) in COORDS_VILLES:
         lat, lon = COORDS_VILLES[(key_norm, pays)]
         return lat, lon, "✅ Base locale vérifiée"
     
-    # 3. Cache mémoire de session
     cache_key = (key_norm, dept or "", pays)
     if cache_key in runtime_geo_cache:
         lat, lon, src = runtime_geo_cache[cache_key]
         return lat, lon, src
     
-    # 4. Géocodage France via API officielle BAN (avec vérification stricte du département)
     if pays == "France":
         lat, lon = query_ban_strict(ville_clean, dept)
         if lat and lon:
@@ -590,7 +620,6 @@ def get_coords_expert(lieu_str, row=None):
                 runtime_geo_cache[cache_key] = (lat, lon, "🇫🇷 API État (commune)")
                 return lat, lon, "🇫🇷 API État (commune)"
     
-    # 5. Géocodage OpenStreetMap (France avec département ou Étranger avec pays)
     try:
         if pays == "France":
             dept_nom = DEPTS_NAMES.get(dept, "") if dept else ""
@@ -678,10 +707,10 @@ with col_k3:
 
 st.divider()
 
-# 4. Organisation en onglets
-tab_fiche, tab_agenda, tab_cal, tab_carte, tab_membre, tab_stats_km, tab_stats_glob = st.tabs([
-    "📋 Fiche Course & Participation", 
+# 4. Organisation en onglets (Agenda Raids Dingues en 1er)
+tab_agenda, tab_fiche, tab_cal, tab_carte, tab_membre, tab_stats_km, tab_stats_glob = st.tabs([
     "🏃 Agenda Raids Dingues",
+    "📋 Fiche Course & Participation", 
     "📅 Calendrier Mensuel", 
     "🗺️ Carte des courses", 
     "👤 Fiche Membre", 
@@ -689,113 +718,7 @@ tab_fiche, tab_agenda, tab_cal, tab_carte, tab_membre, tab_stats_km, tab_stats_g
     "📊 Statistiques Globales"
 ])
 
-# --- TAB 1 : FICHE COURSE & PARTICIPATION ---
-with tab_fiche:
-    st.subheader("📅 Sélectionner une course")
-    if len(liste_courses_labels) == 0:
-        st.info("Aucune course disponible pour la sélection en cours.")
-    else:
-        if "sb_course_fiche" not in st.session_state or st.session_state["sb_course_fiche"] not in liste_courses_labels:
-            st.session_state["sb_course_fiche"] = liste_courses_labels[0]
-
-        course_choisie = st.selectbox(
-            "Quelle course t'intéresse ?", 
-            liste_courses_labels, 
-            key="sb_course_fiche"
-        )
-
-        if course_choisie:
-            infos = df_courses[df_courses["Label_Unique"] == course_choisie].iloc[0]
-            col1, col2 = st.columns([2, 1])
-            col1, col2 = st.columns([1.4, 1])
-            with col1:
-                st.write(f"📍 **Lieu :** {infos['Lieu']}")
-                st.write(f"🗓 **Date :** {infos['Date']}")
-                st.write(f"🏃 **Type :** {infos['Type de course']} ({infos['Détail']})")
-                
-                # Récupération de la colonne "Date inscription"
-                date_inscr = ""
-                for col in infos.index:
-                    col_low = str(col).strip().lower()
-                    if "date" in col_low and "inscription" in col_low:
-                        val_inscr = str(infos[col]).strip()
-                        if val_inscr and val_inscr.lower() not in ["nan", "none", ""]:
-                            date_inscr = val_inscr
-                            break
-                if date_inscr:
-                    st.write(f"🎟️ **Ouverture des inscriptions :** {date_inscr}")
-                
-                url_officielle, statut_lien = get_lien_info_row(infos)
-                if statut_lien == "url":
-                    st.markdown(f"🔗 **Site officiel de l'organisateur :** [Accéder aux inscriptions officielles ↗️]({url_officielle})")
-                elif statut_lien == "complet":
-                    st.markdown("🛑 **Statut organisateur :** `COMPLET`")
-                elif statut_lien == "texte_seul":
-                    st.caption("ℹ️ *Pour rendre ce lien cliquable, assure-toi que la colonne `Lien_Web` est bien active dans le Google Sheet.*")
-            
-            with col2:
-                img_source = get_event_image(infos)
-                if img_source:
-                    try:
-                        st.image(img_source, width=230)
-                        with st.expander("🔍 Agrandir l'affiche"):
-                            st.image(img_source, use_container_width=True)
-                    except Exception:
-                        st.caption("⚠️ Impossible de charger l'affiche de l'événement.")
-
-            st.divider()
-            st.subheader("👥 Membres du club déjà annoncés :")
-            c_key_choisie = clean_course_key(infos["Nom de la course"])
-            inscrits = df_participations[
-                (df_participations["Course_Key"] == c_key_choisie) &
-                (df_participations["Annee"] == infos["Annee"])
-            ]
-            
-            if inscrits.empty:
-                st.info("Aucun Raid Dingue n'a encore annoncé sa participation. Sois le premier !")
-            else:
-                disp_cols = [c for c in ["Nom_Membre", "Distance", "Statut", "Resultat"] if c in inscrits.columns]
-                st.dataframe(inscrits[disp_cols].astype(str), hide_index=True)
-                
-            st.divider()
-            st.subheader("🙋‍♂️ Déclarer ma présence (suivi interne du club)")
-            
-            if statut_lien == "url":
-                st.warning(
-                    f"ℹ️ **Important :** Remplir ce formulaire met uniquement à jour **le tableau de suivi du club** (qui court où, covoiturage) "
-                    f"et **ne vaut pas inscription officielle** auprès de l'organisateur.\n\n"
-                    f"👉 **Pense à réserver ton dossard en parallèle :** [Aller sur le site officiel d'inscription ↗️]({url_officielle})"
-                )
-            elif statut_lien == "complet":
-                st.error(
-                    "🛑 **Attention :** Cette course est affichée comme **COMPLET** chez l'organisateur. "
-                    "Ce formulaire met uniquement à jour le suivi du club : ne l'utilise que si tu as déjà ton dossard !"
-                )
-            else:
-                st.info(
-                    "ℹ️ **À noter :** Ce formulaire met uniquement à jour **le fichier de suivi du club** (qui court où) "
-                    "et **ne réalise pas ton inscription officielle** auprès des organisateurs."
-                )
-
-            with st.form("form_inscription"):
-                nom = st.selectbox("Sélectionne ton Nom / Prénom", liste_membres) if liste_membres else st.text_input("Ton Prénom et Nom")
-                distance = st.text_input("Distance choisie (ex : 12 km)")
-                submit = st.form_submit_button("Enregistrer ma participation au club")
-                
-                if submit and nom:
-                    nouvelle_inscription = pd.DataFrame([{
-                        "Horodatage": datetime.now().strftime("%d/%m/%Y %H:%M"), "Date": str(infos['Date']), "Lieu": str(infos['Lieu']),            
-                        "Nom_Membre": str(nom), "Nom_Course": str(infos['Nom de la course']), "Distance": str(distance), "Statut": "Inscrit", "Resultat": ""
-                    }])
-                    df_updated = pd.concat([df_participations_raw, nouvelle_inscription], ignore_index=True)
-                    cols_to_drop = [c for c in ['Km_Calc', 'Course_Key', 'Date_dt', 'Annee'] if c in df_updated.columns]
-                    if cols_to_drop:
-                        df_updated = df_updated.drop(columns=cols_to_drop)
-                    conn.update(worksheet="PARTICIPATIONS", data=df_updated)
-                    st.success(f"Merci {nom} ! Ta participation a été ajoutée au suivi du club.")
-                    st.rerun()
-
-# --- TAB AGENDA : PROCHAINES COURSES DES RAIDS DINGUES ---
+# --- TAB 1 : AGENDA DES RAIDS DINGUES ---
 with tab_agenda:
     st.subheader(f"🏃 Prochaines sorties au programme ({titre_annees})")
     
@@ -815,7 +738,6 @@ with tab_agenda:
         ]
         nb = len(inscrits_df)
         if nb > 0:
-            # Regroupement des participants par distance / format
             groups = {}
             display_labels = {}
             for _, r in inscrits_df.iterrows():
@@ -878,7 +800,6 @@ with tab_agenda:
             txt_proch = "🔥 Aujourd'hui !" if j_proch == 0 else ("⚡ Demain" if j_proch == 1 else f"Dans {j_proch} j")
             st.metric("Prochain départ", txt_proch, prochaine['Nom de la course'])
 
-        # Tableau HTML multi-lignes (hauteur auto-ajustée par course)
         table_html = """
         <style>
             .agenda-table { width: 100%; border-collapse: collapse; font-size: 14px; background-color: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
@@ -1005,7 +926,112 @@ with tab_agenda:
                 conn.update(worksheet="PARTICIPATIONS", data=df_updated)
                 st.success(f"Merci {membre_ag_choisi} ! Ta participation à **{infos_c['Nom de la course']}** a été ajoutée au suivi du club.")
                 st.rerun()
-# --- TAB 2 : CALENDRIER VISUEL ---
+
+# --- TAB 2 : FICHE COURSE & PARTICIPATION ---
+with tab_fiche:
+    st.subheader("📅 Sélectionner une course")
+    if len(liste_courses_labels) == 0:
+        st.info("Aucune course disponible pour la sélection en cours.")
+    else:
+        if "sb_course_fiche" not in st.session_state or st.session_state["sb_course_fiche"] not in liste_courses_labels:
+            st.session_state["sb_course_fiche"] = liste_courses_labels[0]
+
+        course_choisie = st.selectbox(
+            "Quelle course t'intéresse ?", 
+            liste_courses_labels, 
+            key="sb_course_fiche"
+        )
+
+        if course_choisie:
+            infos = df_courses[df_courses["Label_Unique"] == course_choisie].iloc[0]
+            col1, col2 = st.columns([1.4, 1])
+            with col1:
+                st.write(f"📍 **Lieu :** {infos['Lieu']}")
+                st.write(f"🗓 **Date :** {infos['Date']}")
+                st.write(f"🏃 **Type :** {infos['Type de course']} ({infos['Détail']})")
+                
+                date_inscr = ""
+                for col in infos.index:
+                    col_low = str(col).strip().lower()
+                    if "date" in col_low and "inscription" in col_low:
+                        val_inscr = str(infos[col]).strip()
+                        if val_inscr and val_inscr.lower() not in ["nan", "none", ""]:
+                            date_inscr = val_inscr
+                            break
+                if date_inscr:
+                    st.write(f"🎟️ **Ouverture des inscriptions :** {date_inscr}")
+                
+                url_officielle, statut_lien = get_lien_info_row(infos)
+                if statut_lien == "url":
+                    st.markdown(f"🔗 **Site officiel de l'organisateur :** [Accéder aux inscriptions officielles ↗️]({url_officielle})")
+                elif statut_lien == "complet":
+                    st.markdown("🛑 **Statut organisateur :** `COMPLET`")
+                elif statut_lien == "texte_seul":
+                    st.caption("ℹ️ *Pour rendre ce lien cliquable, assure-toi que la colonne `Lien_Web` est bien active dans le Google Sheet.*")
+            
+            with col2:
+                img_source = get_event_image(infos)
+                if img_source:
+                    try:
+                        st.image(img_source, width=230)
+                        with st.expander("🔍 Agrandir l'affiche"):
+                            st.image(img_source, use_container_width=True)
+                    except Exception:
+                        st.caption("⚠️ Impossible de charger l'affiche de l'événement.")
+
+            st.divider()
+            st.subheader("👥 Membres du club déjà annoncés :")
+            c_key_choisie = clean_course_key(infos["Nom de la course"])
+            inscrits = df_participations[
+                (df_participations["Course_Key"] == c_key_choisie) &
+                (df_participations["Annee"] == infos["Annee"])
+            ]
+            
+            if inscrits.empty:
+                st.info("Aucun Raid Dingue n'a encore annoncé sa participation. Sois le premier !")
+            else:
+                disp_cols = [c for c in ["Nom_Membre", "Distance", "Statut", "Resultat"] if c in inscrits.columns]
+                st.dataframe(inscrits[disp_cols].astype(str), hide_index=True)
+                
+            st.divider()
+            st.subheader("🙋‍♂️ Déclarer ma présence (suivi interne du club)")
+            
+            if statut_lien == "url":
+                st.warning(
+                    f"ℹ️ **Important :** Remplir ce formulaire met uniquement à jour **le tableau de suivi du club** (qui court où, covoiturage) "
+                    f"et **ne vaut pas inscription officielle** auprès de l'organisateur.\n\n"
+                    f"👉 **Pense à réserver ton dossard en parallèle :** [Aller sur le site officiel d'inscription ↗️]({url_officielle})"
+                )
+            elif statut_lien == "complet":
+                st.error(
+                    "🛑 **Attention :** Cette course est affichée comme **COMPLET** chez l'organisateur. "
+                    "Ce formulaire met uniquement à jour le suivi du club : ne l'utilise que si tu as déjà ton dossard !"
+                )
+            else:
+                st.info(
+                    "ℹ️ **À noter :** Ce formulaire met uniquement à jour **le fichier de suivi du club** (qui court où) "
+                    "et **ne réalise pas ton inscription officielle** auprès des organisateurs."
+                )
+
+            with st.form("form_inscription"):
+                nom = st.selectbox("Sélectionne ton Nom / Prénom", liste_membres) if liste_membres else st.text_input("Ton Prénom et Nom")
+                distance = st.text_input("Distance choisie (ex : 12 km)")
+                submit = st.form_submit_button("Enregistrer ma participation au club")
+                
+                if submit and nom:
+                    nouvelle_inscription = pd.DataFrame([{
+                        "Horodatage": datetime.now().strftime("%d/%m/%Y %H:%M"), "Date": str(infos['Date']), "Lieu": str(infos['Lieu']),            
+                        "Nom_Membre": str(nom), "Nom_Course": str(infos['Nom de la course']), "Distance": str(distance), "Statut": "Inscrit", "Resultat": ""
+                    }])
+                    df_updated = pd.concat([df_participations_raw, nouvelle_inscription], ignore_index=True)
+                    cols_to_drop = [c for c in ['Km_Calc', 'Course_Key', 'Date_dt', 'Annee'] if c in df_updated.columns]
+                    if cols_to_drop:
+                        df_updated = df_updated.drop(columns=cols_to_drop)
+                    conn.update(worksheet="PARTICIPATIONS", data=df_updated)
+                    st.success(f"Merci {nom} ! Ta participation a été ajoutée au suivi du club.")
+                    st.rerun()
+
+# --- TAB 3 : CALENDRIER VISUEL ---
 with tab_cal:
     st.subheader(f"📅 Vue Calendrier Mensuel ({titre_annees})")
     
@@ -1093,7 +1119,6 @@ with tab_cal:
     html_code += "</tbody></table></body></html>"
     components.html(html_code, height=680, scrolling=True)
 
-    # Sélecteur direct sous le calendrier
     st.divider()
     st.markdown("#### ⚡ Accès direct & Déclaration de participation sur ce mois")
     courses_du_mois = df_courses[
@@ -1145,7 +1170,7 @@ with tab_cal:
                             st.success(f"Merci {nom_r} ! Participation ajoutée au suivi.")
                             st.rerun()
 
-# --- TAB 3 : CARTE INTERACTIVE & PANNEAU DROIT ---
+# --- TAB 4 : CARTE INTERACTIVE & PANNEAU DROIT ---
 with tab_carte:
     st.subheader("🗺️ Localisation des courses & Détails")
     
@@ -1260,7 +1285,6 @@ with tab_carte:
                     disp_cols_c = [c for c in ["Nom_Membre", "Distance", "Resultat"] if c in inscrits_course.columns]
                     st.dataframe(inscrits_course[disp_cols_c].astype(str), hide_index=True, use_container_width=True)
 
-    # Diagnostic GPS pour contrôler et corriger n'importe quel point au mètre près
     if diagnostic_gps:
         df_diag = pd.DataFrame(diagnostic_gps)
         non_places = df_diag[df_diag["Latitude"].isna()]
@@ -1270,7 +1294,7 @@ with tab_carte:
             st.caption("💡 Astuce : pour forcer la position exacte d'un départ (forêt, base de loisirs, étranger), ajoute une colonne **GPS** dans Google Sheets et colle les coordonnées copiées depuis Google Maps (ex : `46.6705, -1.4265`).")
             st.dataframe(df_diag, hide_index=True, use_container_width=True)
 
-# --- TAB 4 : FICHE MEMBRE ET SUIVI ---
+# --- TAB 5 : FICHE MEMBRE ET SUIVI ---
 with tab_membre:
     st.subheader("👤 Suivi individuel des membres")
     membres_dispos = liste_membres if liste_membres else sorted(df_participations["Nom_Membre"].dropna().unique().tolist())
@@ -1312,7 +1336,6 @@ with tab_membre:
                 df_c_sub = df_courses[["Course_Key", "Annee", "Type de course"]].drop_duplicates()
                 details_membre = p_membre.merge(df_c_sub, on=["Course_Key", "Annee"], how="left")
                 
-                # Tri décroissant par date (du plus récent au plus ancien)
                 details_membre = details_membre.sort_values(by="Date_dt", ascending=False, na_position="last").copy()
                 
                 details_membre['Resultat'] = details_membre['Resultat'].apply(format_resultat_avec_emoji)
@@ -1334,7 +1357,7 @@ with tab_membre:
                 styled_details = details_membre[disp_cols_m].style.apply(style_rank_rows, axis=1)
                 st.dataframe(styled_details, hide_index=True, use_container_width=True)
 
-# --- TAB 5 : CLASSEMENT KILOMETRIQUE ---
+# --- TAB 6 : CLASSEMENT KILOMETRIQUE ---
 with tab_stats_km:
     col_km_title, col_km_metric = st.columns([2, 1])
     
@@ -1387,7 +1410,7 @@ with tab_stats_km:
             hide_index=True
         )
 
-# --- TAB 6 : STATISTIQUES GLOBALES ---
+# --- TAB 7 : STATISTIQUES GLOBALES ---
 with tab_stats_glob:
     st.subheader(f"📊 Statistiques Récapitulatives (Événements courus à date — {titre_annees})")
     
