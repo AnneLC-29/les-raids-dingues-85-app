@@ -947,7 +947,7 @@ with tab_agenda:
         </div>
         """
         table_html_clean = "\n".join(line.strip() for line in table_html.splitlines() if line.strip())
-        st.markdown(table_html_clean, unsafe_allow_html=True))
+        st.markdown(table_html_clean, unsafe_allow_html=True)
 
         st.divider()
 
