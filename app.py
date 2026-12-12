@@ -15,6 +15,7 @@ import glob
 import random
 import requests
 from geopy.geocoders import Nominatim
+import base64
 
 # Initialisation du géolocaliseur de secours
 geolocator = Nominatim(user_agent="raids_dingues_app_85_v2")
@@ -400,9 +401,54 @@ st.sidebar.divider()
 
 # ================= BANDEAU ET TITRE =================
 titre_annees = " & ".join(map(str, sorted(saisons_selectionnees)))
-st.title("🏃‍♂️ Raids Dingues 85")
-st.write(f"Saison {titre_annees} — Calendrier, Carte & Suivi des membres")
 
+def get_img_base64(path_list):
+    for p in path_list:
+        if os.path.exists(p):
+            with open(p, "rb") as f:
+                ext = os.path.splitext(p)[1].lower().replace(".", "")
+                mime = "jpeg" if ext in ["jpg", "jpeg"] else "png"
+                return f"data:image/{mime};base64,{base64.b64encode(f.read()).decode()}"
+    return None
+
+logo_b64 = get_img_base64(["logo_rd85.png", "logo_rd85.jpg", "logo.png", "logo.jpg"])
+
+logo_html = (
+    f'<img src="{logo_b64}" style="max-height: 125px; width: auto; object-fit: contain;" alt="Logo Raids Dingues 85"/>'
+    if logo_b64 else
+    '<div style="font-size: 58px; line-height: 1; text-align: center;">🧭<div style="font-size: 13px; font-weight: 800; letter-spacing: 2px; margin-top: 4px;">LES RAIDS DINGUES 85</div></div>'
+)
+
+st.markdown(f"""
+<div style="
+    background: linear-gradient(135deg, #990d0d 0%, #7a0909 100%);
+    color: #ffffff;
+    padding: 22px 32px;
+    border-radius: 10px;
+    margin-bottom: 18px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    box-shadow: 0 4px 12px rgba(153, 13, 13, 0.22);
+">
+    <div>
+        <div style="font-size: 34px; font-weight: 900; letter-spacing: 1.5px; line-height: 1.1; text-transform: uppercase;">
+            LES RAIDS DINGUES 85
+        </div>
+        <div style="font-size: 16px; font-weight: 500; margin-top: 8px; color: #f8fafc;">
+            Suivi des courses — Saison {titre_annees}
+        </div>
+        <div style="font-size: 13px; margin-top: 3px; color: #fecaca;">
+            Association Sport Nature dans le sud-Vendée • Calendrier, Carte &amp; Résultats
+        </div>
+    </div>
+    <div style="flex-shrink: 0;">
+        {logo_html}
+    </div>
+</div>
+""", unsafe_allow_html=True)
 # Filtrage global selon la ou les saisons sélectionnées
 df_courses = df_courses_raw[df_courses_raw['Annee'].isin(saisons_selectionnees)].sort_values(by='Date_dt').copy()
 df_participations = df_participations_raw[df_participations_raw['Annee'].isin(saisons_selectionnees)].copy()
@@ -1578,3 +1624,55 @@ with tab_stats_glob:
                     st.warning(f"Erreur d'affichage de la carte : {e}")
             else:
                 st.info("Données de départements en cours de chargement...")
+
+# ================= PIED DE PAGE : FRISE DES SPORTS =================
+st.write("")
+st.write("")
+
+frise_b64 = get_img_base64(["frise_sports.png", "frise_sports.jpg", "frise.png", "frise.jpg"])
+
+if frise_b64:
+    st.markdown(f"""
+    <div style="
+        background-color: #990d0d;
+        border-radius: 10px;
+        padding: 14px 20px;
+        margin-top: 24px;
+        text-align: center;
+        box-shadow: 0 3px 10px rgba(0,0,0,0.12);
+    ">
+        <img src="{frise_b64}" style="max-width: 100%; max-height: 130px; object-fit: contain;" alt="Course d'orientation, Trail, VTT, Raid Multisports"/>
+    </div>
+    """, unsafe_allow_html=True)
+else:
+    st.markdown("""
+    <div style="
+        background: linear-gradient(135deg, #990d0d 0%, #7a0909 100%);
+        color: #ffffff;
+        border-radius: 10px;
+        padding: 22px 16px;
+        margin-top: 28px;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 16px;
+        text-align: center;
+        box-shadow: 0 3px 10px rgba(153, 13, 13, 0.2);
+    ">
+        <div>
+            <div style="font-size: 36px; margin-bottom: 6px;">🧭</div>
+            <div style="font-size: 13px; font-weight: 800; letter-spacing: 1px;">COURSE D'ORIENTATION</div>
+        </div>
+        <div>
+            <div style="font-size: 36px; margin-bottom: 6px;">🏃‍♂️</div>
+            <div style="font-size: 13px; font-weight: 800; letter-spacing: 1px;">TRAIL</div>
+        </div>
+        <div>
+            <div style="font-size: 36px; margin-bottom: 6px;">🚵‍♂️</div>
+            <div style="font-size: 13px; font-weight: 800; letter-spacing: 1px;">VTT</div>
+        </div>
+        <div>
+            <div style="font-size: 36px; margin-bottom: 6px;">🛶</div>
+            <div style="font-size: 13px; font-weight: 800; letter-spacing: 1px;">RAID MULTISPORTS</div>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
