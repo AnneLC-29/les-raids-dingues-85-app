@@ -1415,9 +1415,8 @@ with tab_stats_km:
         else:
             stats_membres['Sexe'] = '❓ Non renseigné'
             
-       stats_membres = stats_membres.sort_values(by=['Km_Parcourus', 'Nom_Membre'], ascending=[False, True]).reset_index(drop=True)
+        stats_membres = stats_membres.sort_values(by=['Km_Parcourus', 'Nom_Membre'], ascending=[False, True]).reset_index(drop=True)
         
-        # Création de la colonne Classement (1, 2, 3...)
         podium_emojis = {1: "🥇 1", 2: "🥈 2", 3: "🥉 3"}
         stats_membres.insert(0, 'Classement', [podium_emojis.get(i, str(i)) for i in range(1, len(stats_membres) + 1)])
         
