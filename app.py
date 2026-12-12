@@ -1007,17 +1007,10 @@ with tab_fiche:
                             st.image(img_source, use_container_width=True)
                     except Exception:
                         st.caption("⚠️ Impossible de charger l'affiche de l'événement.")
-        with col2:
-            if course_choisie:
-                infos = df_courses[df_courses["Label_Unique"] == course_choisie].iloc[0]
-                img_source = get_event_image(infos)
-                if img_source:
-                    try:
-                        st.image(img_source, width=320)
-                        with st.expander("🔍 Agrandir l'affiche"):
-                            st.image(img_source, use_container_width=True)
-                    except Exception:
-                        st.caption("⚠️ Impossible de charger l'affiche de l'événement.")
+
+        if course_choisie:
+            infos = df_courses[df_courses["Label_Unique"] == course_choisie].iloc[0]
+            url_officielle, statut_lien = get_lien_info_row(infos)
 
             st.divider()
             st.subheader("👥 Membres du club déjà annoncés :")
