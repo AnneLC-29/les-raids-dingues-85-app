@@ -147,12 +147,32 @@ def get_lien_info_row(row):
 conn = st.connection("gsheets", type=GSheetsConnection)
 
 @st.cache_data(ttl=120)
+@st.cache_data(ttl=120)
 def load_all_data():
     dfs_courses = []
-    for sheet_name, default_year in [("BDD 2026", "2026"), ("BDD 2027", "2027")]:
-        try:
-            df_tmp = conn.read(worksheet=sheet_name, ttl=0)
-            if df_tmp is not None and not df_tmp.empty:
+    # Lecture directe des onglets sources propres "2026" et "2027" (avec repli sur BDD si besoin)
+    groupes_onglets = [
+        (["2026", "BDD 2026"], "2026"),
+        (["2027", "BDD 2027"], "2027")
+    ]
+
+    for noms_possibles, default_year in groupes_onglets:
+        for sheet_name in noms_possibles:
+            try:
+                df_tmp = conn.read(worksheet=sheet_name, ttl=0)
+                if df_tmp is None or df_tmp.empty:
+                    continue
+
+                # Si les vrais titres (Date, Nom de la course...) sont décalés sous "TABLEAUX A MASQUER"
+                cols_lower = [str(c).strip().lower() for c in df_tmp.columns]
+                if 'date' not in cols_lower and not any('nom' in c for c in cols_lower):
+                    for idx_r in range(min(6, len(df_tmp))):
+                        row_vals = [str(v).strip().lower() for v in df_tmp.iloc[idx_r].tolist()]
+                        if 'date' in row_vals and any('nom' in v for v in row_vals):
+                            df_tmp.columns = [str(v).strip() for v in df_tmp.iloc[idx_r].tolist()]
+                            df_tmp = df_tmp.iloc[idx_r + 1:].reset_index(drop=True)
+                            break
+
                 df_tmp = df_tmp.dropna(how='all').copy()
                 col_map = {}
                 for c in df_tmp.columns:
@@ -179,15 +199,18 @@ def load_all_data():
                         col_map[c] = 'Lien'
                     elif 'affiche' in cl or 'image' in cl or 'poster' in cl:
                         col_map[c] = 'Affiche'
+
                 df_tmp = df_tmp.rename(columns=col_map)
                 if 'Nom de la course' in df_tmp.columns:
                     df_tmp = df_tmp[df_tmp['Nom de la course'].notna()].copy()
                     df_tmp = df_tmp[~df_tmp['Nom de la course'].astype(str).str.strip().isin(['', '#N/A', 'nan'])].copy()
-                    df_tmp['Source_Sheet'] = sheet_name
-                    df_tmp['Annee_Sheet'] = default_year
-                    dfs_courses.append(df_tmp)
-        except Exception:
-            pass
+                    if not df_tmp.empty:
+                        df_tmp['Source_Sheet'] = sheet_name
+                        df_tmp['Annee_Sheet'] = default_year
+                        dfs_courses.append(df_tmp)
+                        break
+            except Exception:
+                continue
 
     if dfs_courses:
         df_c = pd.concat(dfs_courses, ignore_index=True)
