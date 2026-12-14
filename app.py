@@ -108,7 +108,6 @@ def strip_accents(text):
 def format_nom_prenom(nom_str, prenom_str=None):
     """Formate en 'NOM Prénom' (NOM en majuscules, Prénom avec initiale majuscule même composé)."""
     def cap_prenom(p):
-        # Gère les prénoms simples et composés avec tiret ou espace (ex: Jean-François)
         return re.sub(r"([a-zA-ZÀ-ÿ]+)", lambda m: m.group(1).capitalize(), str(p).strip())
 
     if prenom_str is not None:
@@ -122,7 +121,6 @@ def format_nom_prenom(nom_str, prenom_str=None):
     parts = raw.split(' ')
     if len(parts) == 1:
         return parts[0].upper()
-    # Le dernier mot est le prénom, tout ce qui précède est le NOM (y compris noms composés ex: LE COZ)
     nom_clean = " ".join(parts[:-1]).upper()
     prenom_clean = cap_prenom(parts[-1])
     return f"{nom_clean} {prenom_clean}"
@@ -146,7 +144,6 @@ def normalize_lieu(lieu):
     return re.sub(r'\s+', ' ', text).strip().upper()
 
 def parse_lieu_details(lieu_str):
-    """Extrait (ville_nettoyee, dept_fr, pays_en) même si la parenthèse fermante manque."""
     if pd.isna(lieu_str) or not str(lieu_str).strip():
         return "", None, "France"
     raw = str(lieu_str).strip()
@@ -175,7 +172,6 @@ def extract_dept(lieu_str):
     return dept if pays == "France" else None
 
 def parse_gps_override(row):
-    """Lit une éventuelle colonne GPS / Coordonnées (format '46.6705, -1.4265')."""
     if row is None:
         return None, None
     for col in row.index:
@@ -283,15 +279,17 @@ def get_lien_info_row(row):
 def get_event_image(row):
     for col in row.index:
         col_low = str(col).strip().lower()
-        if col_low in ["visuel", "lien_image", "image", "photo", "affiche", "visuel_web"]:
+        if any(mot in col_low for mot in ["affiche", "visuel", "image", "photo"]):
             raw_val = str(row[col]).strip()
             if raw_val and raw_val.lower() not in ["nan", "none", ""]:
                 match_url = re.search(r'https?://[^\s\)\(\"\']+', raw_val)
-                if match_url:
-                    return format_gdrive_url(match_url.group(0))
-                match_www = re.search(r'www\.[^\s\)\(\"\']+', raw_val)
-                if match_www:
-                    return format_gdrive_url("https://" + match_www.group(0))
+                url_found = match_url.group(0) if match_url else None
+                if not url_found:
+                    match_www = re.search(r'www\.[^\s\)\(\"\']+', raw_val)
+                    if match_www:
+                        url_found = "https://" + match_www.group(0)
+                if url_found:
+                    return format_gdrive_url(url_found)
     
     c_clean = strip_accents(str(row.get("Nom de la course", "")))
     if len(c_clean) > 3:
@@ -305,8 +303,223 @@ def get_event_image(row):
                 return f
     return None
 
-# 1. Configuration de la page
-st.set_page_config(page_title="Raids Dingues 85", page_icon="🏃‍♂️", layout="wide")
+# 1. Configuration de la page (sidebar fermée par défaut pour mobile)
+st.set_page_config(
+    page_title="Raids Dingues 85",
+    page_icon="🏃‍♂️",
+    layout="wide",
+    initial_sidebar_state="collapsed"
+)
+
+# --- CSS RESPONSIVE GLOBAL (ORDINATEUR + SMARTPHONE) ---
+st.markdown("""
+<style>
+    /* Ajustement des marges globales */
+    .block-container {
+        padding-top: 1.2rem !important;
+        padding-bottom: 1.5rem !important;
+    }
+
+    /* En-tête club responsive */
+    .rd-banner {
+        background: linear-gradient(135deg, #990d0d 0%, #7a0909 100%);
+        color: #ffffff;
+        padding: 20px 28px;
+        border-radius: 10px;
+        margin-bottom: 14px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 14px;
+        box-shadow: 0 4px 12px rgba(153, 13, 13, 0.22);
+    }
+    .rd-banner-title {
+        font-size: 32px;
+        font-weight: 900;
+        letter-spacing: 1.5px;
+        line-height: 1.1;
+        text-transform: uppercase;
+    }
+    .rd-banner-sub {
+        font-size: 15px;
+        font-weight: 500;
+        margin-top: 6px;
+        color: #f8fafc;
+    }
+    .rd-banner-desc {
+        font-size: 13px;
+        margin-top: 3px;
+        color: #fecaca;
+    }
+    .rd-banner-logo img {
+        max-height: 115px;
+        width: auto;
+        object-fit: contain;
+    }
+
+    /* Onglets confortables au pouce */
+    button[data-baseweb="tab"] {
+        font-size: 14px !important;
+        font-weight: 600 !important;
+        padding: 8px 14px !important;
+    }
+
+    /* Tableaux Agenda & Résultats (Version Desktop par défaut) */
+    .rd-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+        background-color: #ffffff;
+        border-radius: 8px;
+        overflow: hidden;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+    }
+    .rd-table th {
+        background-color: #f8fafc;
+        color: #475569;
+        font-weight: 600;
+        text-align: left;
+        padding: 12px 14px;
+        border-bottom: 2px solid #e2e8f0;
+        white-space: nowrap;
+    }
+    .rd-table td {
+        padding: 12px 14px;
+        border-bottom: 1px solid #f1f5f9;
+        vertical-align: top;
+        color: #1e293b;
+    }
+    .rd-table tr:hover td {
+        background-color: #f8fafc;
+    }
+
+    /* Badges & Boutons */
+    .badge-j { display: inline-block; padding: 3px 8px; border-radius: 12px; font-size: 12px; font-weight: 600; background-color: #eff6ff; color: #1d4ed8; white-space: nowrap; }
+    .badge-urgent { background-color: #fef2f2; color: #dc2626; }
+    .badge-count { display: inline-block; padding: 2px 9px; border-radius: 12px; font-weight: 700; font-size: 13px; background-color: #f1f5f9; color: #0f172a; }
+    .btn-jyvais { display: inline-block; padding: 6px 12px; border-radius: 6px; background-color: #eff6ff; color: #1d4ed8 !important; text-decoration: none !important; font-weight: 600; font-size: 13px; white-space: nowrap; border: 1px solid #bfdbfe; }
+    .btn-jyvais:hover { background-color: #dbeafe; }
+    .badge-res { display: inline-block; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 12.5px; background-color: #f1f5f9; color: #0f172a; margin-left: 4px; }
+    .badge-podium { background-color: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+
+    /* ================== ADAPTATION SMARTPHONE (< 768px) ================== */
+    @media (max-width: 768px) {
+        .block-container {
+            padding-left: 0.75rem !important;
+            padding-right: 0.75rem !important;
+            padding-top: 0.75rem !important;
+        }
+        .rd-banner {
+            padding: 14px 16px;
+            margin-bottom: 10px;
+            flex-wrap: nowrap;
+        }
+        .rd-banner-title {
+            font-size: 20px;
+            letter-spacing: 0.8px;
+        }
+        .rd-banner-sub {
+            font-size: 13px;
+            margin-top: 4px;
+        }
+        .rd-banner-desc {
+            display: none;
+        }
+        .rd-banner-logo img {
+            max-height: 62px;
+        }
+
+        /* Évite le zoom automatique iOS sur les champs texte/select */
+        input, select, textarea {
+            font-size: 16px !important;
+        }
+        button[data-baseweb="tab"] {
+            font-size: 13px !important;
+            padding: 6px 10px !important;
+        }
+
+        /* Transformation automatique des tableaux en CARTES VERTICALES sur mobile */
+        .rd-table, .rd-table tbody, .rd-table tr, .rd-table td {
+            display: block;
+            width: 100%;
+            box-sizing: border-box;
+        }
+        .rd-table thead {
+            display: none;
+        }
+        .rd-table {
+            background: transparent;
+            box-shadow: none;
+        }
+        .rd-table tr {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            margin-bottom: 12px;
+            padding: 12px 14px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.05);
+        }
+        .rd-table td {
+            padding: 4px 0 !important;
+            border-bottom: none !important;
+            text-align: left !important;
+            min-width: 0 !important;
+        }
+        .rd-table td[data-label="Date"] {
+            display: inline-block;
+            width: auto;
+            font-size: 13px;
+            color: #475569;
+            margin-right: 8px;
+        }
+        .rd-table td[data-label="Échéance"] {
+            display: inline-block;
+            width: auto;
+        }
+        .rd-table td[data-label="Course"] {
+            margin-top: 6px;
+            font-size: 15px;
+        }
+        .rd-table td[data-label="Discipline"] {
+            display: inline-block;
+            width: auto;
+            font-size: 12px !important;
+            background: #f1f5f9;
+            padding: 2px 8px !important;
+            border-radius: 6px;
+            margin-top: 4px;
+            margin-right: 6px;
+        }
+        .rd-table td[data-label="Inscrits"] {
+            display: inline-block;
+            width: auto;
+            margin-top: 4px;
+        }
+        .rd-table td[data-label="Inscrits"]::before {
+            content: "👥 ";
+            font-size: 12px;
+        }
+        .rd-table td[data-label="Participants"],
+        .rd-table td[data-label="Résultats"] {
+            margin-top: 8px;
+            padding-top: 8px !important;
+            border-top: 1px dashed #e2e8f0 !important;
+            font-size: 13.5px;
+        }
+        .rd-table td[data-label="Action"] {
+            margin-top: 10px;
+        }
+        .btn-jyvais {
+            display: block;
+            text-align: center;
+            width: 100%;
+            padding: 8px 12px;
+            font-size: 14px;
+        }
+    }
+</style>
+""", unsafe_allow_html=True)
 
 # 2. Connexion au Google Sheet
 conn = st.connection("gsheets", type=GSheetsConnection)
@@ -382,26 +595,12 @@ def extraire_km(distance_str):
 
 df_participations_raw['Km_Calc'] = df_participations_raw['Distance'].apply(extraire_km)
 
-# ================= MENU LATÉRAL : SÉLECTEUR DE SAISON =================
-st.sidebar.title("⚙️ Paramètres")
-saisons_disponibles = [2026, 2027]
-saisons_selectionnees = st.sidebar.multiselect(
-    "Saisons à afficher :",
-    options=saisons_disponibles,
-    default=saisons_disponibles
-)
-
-if not saisons_selectionnees:
-    saisons_selectionnees = saisons_disponibles
-
-st.sidebar.divider()
+# ================= BARRE LATÉRALE (DISCRÈTE) =================
 st.sidebar.title("📊 Statistiques")
 st.sidebar.metric("🌐 Visiteurs uniques (IP)", len(ip_set))
-st.sidebar.divider()
+st.sidebar.info("📱 **Astuce mobile :** sur Safari (iPhone) ou Chrome (Android), clique sur **Partager / Menu ⋮ → Sur l'écran d'accueil** pour installer l'appli sur ton téléphone !")
 
-# ================= BANDEAU ET TITRE =================
-titre_annees = " & ".join(map(str, sorted(saisons_selectionnees)))
-
+# ================= BANDEAU CLUB + SÉLECTEUR SAISON ACCESSIBLE SUR MOBILE =================
 def get_img_base64(path_list):
     for p in path_list:
         if os.path.exists(p):
@@ -414,46 +613,47 @@ def get_img_base64(path_list):
 logo_b64 = get_img_base64(["logo_rd85.png", "logo_rd85.jpg", "logo.png", "logo.jpg"])
 
 logo_html = (
-    f'<img src="{logo_b64}" style="max-height: 125px; width: auto; object-fit: contain;" alt="Logo Raids Dingues 85"/>'
+    f'<img src="{logo_b64}" alt="Logo Raids Dingues 85"/>'
     if logo_b64 else
-    '<div style="font-size: 58px; line-height: 1; text-align: center;">🧭<div style="font-size: 13px; font-weight: 800; letter-spacing: 2px; margin-top: 4px;">LES RAIDS DINGUES 85</div></div>'
+    '<div style="font-size: 46px; line-height: 1; text-align: center;">🧭</div>'
 )
 
+# Sélecteur de saison directement visible sur PC et Smartphone
+col_top_saison, col_top_tip = st.columns([2, 3])
+with col_top_saison:
+    choix_saison_ui = st.radio(
+        "📅 Saison affichée :",
+        ["Toutes (2026 & 2027)", "2026", "2027"],
+        horizontal=True,
+        label_visibility="collapsed"
+    )
+
+if choix_saison_ui == "2026":
+    saisons_selectionnees = [2026]
+elif choix_saison_ui == "2027":
+    saisons_selectionnees = [2027]
+else:
+    saisons_selectionnees = [2026, 2027]
+
+titre_annees = " & ".join(map(str, sorted(saisons_selectionnees)))
+
 st.markdown(f"""
-<div style="
-    background: linear-gradient(135deg, #990d0d 0%, #7a0909 100%);
-    color: #ffffff;
-    padding: 22px 32px;
-    border-radius: 10px;
-    margin-bottom: 18px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 16px;
-    box-shadow: 0 4px 12px rgba(153, 13, 13, 0.22);
-">
+<div class="rd-banner">
     <div>
-        <div style="font-size: 34px; font-weight: 900; letter-spacing: 1.5px; line-height: 1.1; text-transform: uppercase;">
-            LES RAIDS DINGUES 85
-        </div>
-        <div style="font-size: 16px; font-weight: 500; margin-top: 8px; color: #f8fafc;">
-            Suivi des courses — Saison {titre_annees}
-        </div>
-        <div style="font-size: 13px; margin-top: 3px; color: #fecaca;">
-            Association Sport Nature dans le sud-Vendée • Calendrier, Carte &amp; Résultats
-        </div>
+        <div class="rd-banner-title">LES RAIDS DINGUES 85</div>
+        <div class="rd-banner-sub">Suivi des courses — Saison {titre_annees}</div>
+        <div class="rd-banner-desc">Association Sport Nature dans le sud-Vendée • Calendrier, Carte &amp; Résultats</div>
     </div>
-    <div style="flex-shrink: 0;">
+    <div class="rd-banner-logo">
         {logo_html}
     </div>
 </div>
 """, unsafe_allow_html=True)
+
 # Filtrage global selon la ou les saisons sélectionnées
 df_courses = df_courses_raw[df_courses_raw['Annee'].isin(saisons_selectionnees)].sort_values(by='Date_dt').copy()
 df_participations = df_participations_raw[df_participations_raw['Annee'].isin(saisons_selectionnees)].copy()
 
-# Lecture de l'onglet MEMBRES (avec dédoublonnage strict)
 # Lecture de l'onglet MEMBRES (formatage strict NOM Prénom + dédoublonnage)
 df_membres_clean = pd.DataFrame()
 membres_uniques = {}
@@ -496,7 +696,6 @@ if "Nom_Membre" in df_participations_raw.columns:
         if k and k not in ["", "NAN", "NONE", "COURSE NON TROUVEE"] and k not in membres_uniques:
             membres_uniques[k] = m_fmt
 
-    # Uniformise aussi le nom dans les tableaux affichés (Agenda, Fiche Course, Classement...)
     df_participations["Nom_Membre"] = df_participations["Nom_Membre"].apply(
         lambda x: membres_uniques.get(strip_accents(format_nom_prenom(x)), format_nom_prenom(x))
     )
@@ -508,7 +707,6 @@ MOIS_FR = {
     7: "Juillet", 8: "Août", 9: "Septembre", 10: "Octobre", 11: "Novembre", 12: "Décembre"
 }
 
-# Base de référence locale (France + Étranger) indexée par (VILLE_NORMALISEE, PAYS)
 COORDS_VILLES_RAW = {
     ("FOURAS", "France"): (45.9875, -1.0936),
     ("MAILLEZAIS", "France"): (46.3725, -0.7383),
@@ -605,7 +803,6 @@ COORDS_VILLES_RAW = {
     ("AUCHAY SUR VENDEE", "France"): (46.4533, -0.8578),
     ("SAINT MICHEL LE CLOUCQ", "France"): (46.4856, -0.7528),
     ("BREUIL BARRET", "France"): (46.6525, -0.7447),
-    # --- ÉTRANGER (ESPAGNE, etc.) ---
     ("VALENCE", "Spain"): (39.4699, -0.3763),
     ("VALENCIA", "Spain"): (39.4699, -0.3763),
     ("MAJORQUE", "Spain"): (39.6953, 3.0176),
@@ -625,7 +822,6 @@ def get_runtime_geo_cache_v3():
 runtime_geo_cache = get_runtime_geo_cache_v3()
 
 def query_ban_strict(ville_q, dept):
-    """Interroge l'API BAN (communes + communes déléguées) avec vérification stricte du département."""
     query_str = f"{ville_q} {dept}".strip() if dept else ville_q
     for place_type in ["municipality", None]:
         try:
@@ -656,7 +852,6 @@ def query_ban_strict(ville_q, dept):
     return None, None
 
 def get_coords_expert(lieu_str, row=None):
-    """Résout les coordonnées GPS avec vérification stricte du département et support international."""
     lat_ov, lon_ov = parse_gps_override(row)
     if lat_ov is not None and lon_ov is not None:
         return lat_ov, lon_ov, "📍 Colonne GPS (Sheet)"
@@ -777,23 +972,21 @@ with col_k2:
 with col_k3:
     st.metric("🗺️ Départements parcourus", kpi_depts)
 
-st.divider()
-
-# 4. Organisation en onglets (Agenda en 1er, Derniers résultats en 2e)
+# 4. Organisation en onglets (libellés courts adaptés au mobile)
 tab_agenda, tab_resultats, tab_fiche, tab_cal, tab_carte, tab_membre, tab_stats_km, tab_stats_glob = st.tabs([
-    "🏃 Agenda Raids Dingues",
-    "🏅 Derniers résultats",
-    "📋 Fiche Course & Participation", 
-    "📅 Calendrier Mensuel", 
-    "🗺️ Carte des courses", 
-    "👤 Fiche Membre", 
-    "🏆 Classement Kilométrique",
-    "📊 Statistiques Globales"
+    "🏃 Agenda",
+    "🏅 Résultats",
+    "📋 Courses", 
+    "📅 Calendrier", 
+    "🗺️ Carte", 
+    "👤 Membres", 
+    "🏆 Km",
+    "📊 Stats"
 ])
 
 # --- TAB 1 : AGENDA DES RAIDS DINGUES ---
 with tab_agenda:
-    st.subheader(f"🏃 Prochaines sorties au programme ({titre_annees})")
+    st.subheader(f"🏃 Prochaines sorties ({titre_annees})")
     
     today_date = datetime.now().date()
     courses_futures = df_courses[
@@ -858,15 +1051,15 @@ with tab_agenda:
             })
 
     if not agenda_rows:
-        st.info("Aucune course à venir avec des membres annoncés pour le moment. Utilise l'onglet **Fiche Course & Participation** !")
+        st.info("Aucune course à venir avec des membres annoncés pour le moment. Utilise l'onglet **Courses** !")
     else:
         df_agenda = pd.DataFrame(agenda_rows).sort_values(by=["Date_obj", "Nom de la course"], ascending=[True, True]).reset_index(drop=True)
         
         col_ag1, col_ag2, col_ag3 = st.columns(3)
         with col_ag1:
-            st.metric("🏁 Prochaines courses avec un Raids Dingues 85 inscrit", len(df_agenda))
+            st.metric("🏁 Prochaines courses RD85", len(df_agenda))
         with col_ag2:
-            st.metric("👥 Total dossards engagés", int(df_agenda["Inscrits RD"].sum()))
+            st.metric("👥 Dossards engagés", int(df_agenda["Inscrits RD"].sum()))
         with col_ag3:
             prochaine = df_agenda.iloc[0]
             j_proch = int(prochaine['Echeance_j'])
@@ -874,19 +1067,7 @@ with tab_agenda:
             st.metric("Prochain départ", txt_proch, prochaine['Nom de la course'])
 
         table_html = """
-        <style>
-            .agenda-table { width: 100%; border-collapse: collapse; font-size: 14px; background-color: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
-            .agenda-table th { background-color: #f8fafc; color: #475569; font-weight: 600; text-align: left; padding: 12px 14px; border-bottom: 2px solid #e2e8f0; white-space: nowrap; }
-            .agenda-table td { padding: 12px 14px; border-bottom: 1px solid #f1f5f9; vertical-align: top; color: #1e293b; }
-            .agenda-table tr:hover td { background-color: #f8fafc; }
-            .badge-j { display: inline-block; padding: 3px 8px; border-radius: 12px; font-size: 12px; font-weight: 600; background-color: #eff6ff; color: #1d4ed8; white-space: nowrap; }
-            .badge-urgent { background-color: #fef2f2; color: #dc2626; }
-            .badge-count { display: inline-block; padding: 2px 9px; border-radius: 12px; font-weight: 700; font-size: 13px; background-color: #f1f5f9; color: #0f172a; }
-            .btn-jyvais { display: inline-block; padding: 5px 10px; border-radius: 6px; background-color: #eff6ff; color: #1d4ed8 !important; text-decoration: none !important; font-weight: 600; font-size: 13px; white-space: nowrap; border: 1px solid #bfdbfe; }
-            .btn-jyvais:hover { background-color: #dbeafe; }
-        </style>
-        <div style="overflow-x: auto;">
-        <table class="agenda-table">
+        <table class="rd-table">
             <thead>
                 <tr>
                     <th>Date</th>
@@ -922,31 +1103,30 @@ with tab_agenda:
 
             table_html += f"""
                 <tr>
-                    <td style="white-space: nowrap; font-weight: 500;">{row_ag['Date_str']}</td>
-                    <td><span class="{badge_cls}">{badge_txt}</span></td>
-                    <td>
-                        <div style="font-weight: 600; color: #0f172a;">{course_esc}</div>
+                    <td data-label="Date" style="white-space: nowrap; font-weight: 600;">{row_ag['Date_str']}</td>
+                    <td data-label="Échéance"><span class="{badge_cls}">{badge_txt}</span></td>
+                    <td data-label="Course">
+                        <div style="font-weight: 700; color: #0f172a;">{course_esc}</div>
                         <div style="font-size: 12px; color: #64748b; margin-top: 2px;">📍 {lieu_esc}</div>
                     </td>
-                    <td style="font-size: 13px; color: #475569; white-space: nowrap;">{disc_esc}</td>
-                    <td style="text-align: center;"><span class="badge-count">{row_ag['Inscrits RD']}</span></td>
-                    <td style="line-height: 1.45; min-width: 260px;">{row_ag['Participants_HTML']}</td>
-                    <td style="text-align: center;"><a class="btn-jyvais" href="{row_ag['Action_URL']}" target="_self">🙋‍♂️ J'y vais</a></td>
+                    <td data-label="Discipline" style="font-size: 13px; color: #475569; white-space: nowrap;">{disc_esc}</td>
+                    <td data-label="Inscrits" style="text-align: center;"><span class="badge-count">{row_ag['Inscrits RD']}</span></td>
+                    <td data-label="Participants" style="line-height: 1.45; min-width: 260px;">{row_ag['Participants_HTML']}</td>
+                    <td data-label="Action" style="text-align: center;"><a class="btn-jyvais" href="{row_ag['Action_URL']}" target="_self">🙋‍♂️ J'y vais</a></td>
                 </tr>
             """
 
         table_html += """
             </tbody>
         </table>
-        </div>
         """
         table_html_clean = "\n".join(line.strip() for line in table_html.splitlines() if line.strip())
         st.markdown(table_html_clean, unsafe_allow_html=True)
 
         st.divider()
 
-        st.markdown("#### ⚡ Déclarer ma participation sans changer d'onglet")
-        with st.expander("👉 Clique ici pour ajouter ta présence à l'une de ces sorties", expanded=False):
+        st.markdown("#### ⚡ Déclarer ma participation rapidement")
+        with st.expander("👉 Ajouter ma présence à l'une de ces sorties", expanded=False):
             col_f1, col_f2 = st.columns([2, 1])
             with col_f1:
                 course_ag_choisie = st.selectbox(
@@ -954,7 +1134,6 @@ with tab_agenda:
                     df_agenda["Label_Unique"].tolist(),
                     key="sel_course_agenda"
                 )
-            
             with col_f2:
                 membre_ag_choisi = st.selectbox(
                     "Ton nom / prénom :", 
@@ -976,7 +1155,6 @@ with tab_agenda:
             with col_d1:
                 dist_ag = st.text_input("Distance choisie (ex : 15 km, 24 km...) :", key="dist_agenda")
             with col_d2:
-                st.write("")
                 st.write("")
                 btn_ag_submit = st.button("Enregistrer ma participation", key="btn_agenda_submit", use_container_width=True)
 
@@ -1016,7 +1194,7 @@ with tab_resultats:
         col_r_f1, col_r_f2 = st.columns([1.5, 1.5])
         with col_r_f1:
             filtre_res_uniquement = st.checkbox(
-                "🏆 Afficher uniquement les lignes avec un résultat / chrono saisi",
+                "🏆 Uniquement les lignes avec un résultat saisi",
                 value=False,
                 key="chk_only_results"
             )
@@ -1036,12 +1214,10 @@ with tab_resultats:
         if df_res_base.empty:
             st.info("Aucun résultat ne correspond à ce filtre.")
         else:
-            # Association avec le type de course depuis df_courses
             df_c_meta = df_courses[['Course_Key', 'Annee', 'Catégorie', 'Lieu']].drop_duplicates(subset=['Course_Key', 'Annee'])
             df_res_merged = df_res_base.merge(df_c_meta, on=['Course_Key', 'Annee'], how='left', suffixes=('', '_ref'))
             df_res_merged['Catégorie'] = df_res_merged['Catégorie'].fillna('Autres')
 
-            # Compteurs synthétiques
             nb_courses_res = df_res_merged[['Course_Key', 'Annee', 'Date']].drop_duplicates().shape[0]
             nb_podiums = sum(
                 1 for v in df_res_merged['Resultat']
@@ -1056,23 +1232,13 @@ with tab_resultats:
             with col_kr3:
                 st.metric("🏆 Podiums (Top 3)", nb_podiums)
 
-            # Regroupement par course trié de la date la plus récente à la plus ancienne
             df_res_merged = df_res_merged.sort_values(
                 by=['Date_dt', 'Nom_Course', 'Km_Calc', 'Nom_Membre'],
                 ascending=[False, True, False, True]
             )
 
             table_res_html = """
-            <style>
-                .res-table { width: 100%; border-collapse: collapse; font-size: 14px; background-color: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.08); margin-top: 10px; }
-                .res-table th { background-color: #f8fafc; color: #475569; font-weight: 600; text-align: left; padding: 12px 14px; border-bottom: 2px solid #e2e8f0; white-space: nowrap; }
-                .res-table td { padding: 12px 14px; border-bottom: 1px solid #f1f5f9; vertical-align: top; color: #1e293b; }
-                .res-table tr:hover td { background-color: #f8fafc; }
-                .badge-res { display: inline-block; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 12.5px; background-color: #f1f5f9; color: #0f172a; margin-left: 4px; }
-                .badge-podium { background-color: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
-            </style>
-            <div style="overflow-x: auto;">
-            <table class="res-table">
+            <table class="rd-table" style="margin-top: 10px;">
                 <thead>
                     <tr>
                         <th>Date</th>
@@ -1115,20 +1281,19 @@ with tab_resultats:
                 membres_block = "".join(lignes_membres)
                 table_res_html += f"""
                     <tr>
-                        <td style="white-space: nowrap; font-weight: 600;">{date_str}</td>
-                        <td>
-                            <div style="font-weight: 600; color: #0f172a;">{html.escape(str(nom_course))}</div>
+                        <td data-label="Date" style="white-space: nowrap; font-weight: 600;">{date_str}</td>
+                        <td data-label="Course">
+                            <div style="font-weight: 700; color: #0f172a;">{html.escape(str(nom_course))}</div>
                             <div style="font-size: 12px; color: #64748b; margin-top: 2px;">📍 {html.escape(lieu_val)}</div>
                         </td>
-                        <td style="font-size: 13px; color: #475569; white-space: nowrap;">{html.escape(disc_val)}</td>
-                        <td style="line-height: 1.45; min-width: 280px;">{membres_block}</td>
+                        <td data-label="Discipline" style="font-size: 13px; color: #475569; white-space: nowrap;">{html.escape(disc_val)}</td>
+                        <td data-label="Résultats" style="line-height: 1.45; min-width: 280px;">{membres_block}</td>
                     </tr>
                 """
 
             table_res_html += """
                 </tbody>
             </table>
-            </div>
             """
             table_res_clean = "\n".join(line.strip() for line in table_res_html.splitlines() if line.strip())
             st.markdown(table_res_clean, unsafe_allow_html=True)
@@ -1182,7 +1347,7 @@ with tab_fiche:
                 img_source = get_event_image(infos)
                 if img_source:
                     try:
-                        st.image(img_source, width=320)
+                        st.image(img_source, use_container_width=True)
                         with st.expander("🔍 Agrandir l'affiche"):
                             st.image(img_source, use_container_width=True)
                     except Exception:
@@ -1204,7 +1369,7 @@ with tab_fiche:
                 st.info("Aucun Raid Dingue n'a encore annoncé sa participation. Sois le premier !")
             else:
                 disp_cols = [c for c in ["Nom_Membre", "Distance", "Statut", "Resultat"] if c in inscrits.columns]
-                st.dataframe(inscrits[disp_cols].astype(str), hide_index=True)
+                st.dataframe(inscrits[disp_cols].astype(str), hide_index=True, use_container_width=True)
                 
             st.divider()
             st.subheader("🙋‍♂️ Déclarer ma présence (suivi interne du club)")
@@ -1229,7 +1394,7 @@ with tab_fiche:
             with st.form("form_inscription"):
                 nom = st.selectbox("Sélectionne ton Nom / Prénom", liste_membres) if liste_membres else st.text_input("Ton Prénom et Nom")
                 distance = st.text_input("Distance choisie (ex : 12 km)")
-                submit = st.form_submit_button("Enregistrer ma participation au club")
+                submit = st.form_submit_button("Enregistrer ma participation au club", use_container_width=True)
                 
                 if submit and nom:
                     nouvelle_inscription = pd.DataFrame([{
@@ -1262,7 +1427,7 @@ with tab_cal:
         cat_choices_cal = ["Toutes les courses"] + sorted(df_courses['Catégorie'].unique().tolist())
         filtre_type_cal = st.selectbox("🎯 Filtrer par discipline :", cat_choices_cal, key="cal_type")
     with col_f2:
-        st.write(""); st.write("")
+        st.write("")
         filtre_inscrits_cal = st.checkbox("🚩 Courses avec RD inscrits uniquement", key="cal_rd")
 
     cal = calendar.Calendar(firstweekday=0)
@@ -1270,22 +1435,20 @@ with tab_cal:
 
     html_code = f"""<!DOCTYPE html>
 <html><head><style>
-    body {{ margin: 0; padding-top: 20px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
-    .cal-table {{ width: 100%; border-collapse: collapse; table-layout: fixed; }}
-    .cal-th {{ background-color: #0066cc; color: white; text-align: center; padding: 10px; font-size: 13px; font-weight: bold; border: 1px solid #0055b3; }}
-    .cal-td {{ border: 1px solid #ddd; vertical-align: top; height: 110px; padding: 5px; background-color: #ffffff; position: relative; }}
+    body {{ margin: 0; padding-top: 10px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
+    .cal-table {{ width: 100%; min-width: 680px; border-collapse: collapse; table-layout: fixed; }}
+    .cal-th {{ background-color: #0066cc; color: white; text-align: center; padding: 8px; font-size: 12px; font-weight: bold; border: 1px solid #0055b3; }}
+    .cal-td {{ border: 1px solid #ddd; vertical-align: top; height: 100px; padding: 4px; background-color: #ffffff; position: relative; }}
     .cal-empty {{ background-color: #f8f9fa; }}
     .day-num {{ font-weight: bold; font-size: 12px; color: #444; margin-bottom: 4px; }}
-    .event-card {{ position: relative; padding: 4px 6px; margin-bottom: 4px; border-radius: 4px; font-size: 11px; cursor: pointer; transition: transform 0.1s; }}
-    .event-card:hover {{ transform: scale(1.02); }}
+    .event-card {{ position: relative; padding: 4px 6px; margin-bottom: 4px; border-radius: 4px; font-size: 11px; cursor: pointer; }}
     .event-red {{ background-color: #ffe6e6; color: #cc0000; border-left: 3px solid #cc0000; font-weight: bold; }}
     .event-blue {{ background-color: #e6f0ff; color: #004085; border-left: 3px solid #0066cc; }}
     .tooltip-content {{ visibility: hidden; width: 210px; background-color: #1e293b; color: #ffffff; text-align: left; border-radius: 6px; padding: 8px 10px; position: absolute; z-index: 999; bottom: 100%; left: 50%; transform: translateX(-50%); box-shadow: 0px 4px 12px rgba(0,0,0,0.3); font-size: 11px; line-height: 1.4; white-space: normal; opacity: 0; transition: opacity 0.15s ease-in-out; margin-bottom: 6px; pointer-events: none; }}
-    .tooltip-content::after {{ content: ""; position: absolute; top: 100%; left: 50%; margin-left: -5px; border-width: 5px; border-style: solid; border-color: #1e293b transparent transparent transparent; }}
     .event-card:hover .tooltip-content {{ visibility: visible; opacity: 1; }}
     a {{ text-decoration: none; color: inherit; display: block; }}
 </style></head><body>
-<table class="cal-table"><thead><tr><th class="cal-th">LUNDI</th><th class="cal-th">MARDI</th><th class="cal-th">MERCREDI</th><th class="cal-th">JEUDI</th><th class="cal-th">VENDREDI</th><th class="cal-th">SAMEDI</th><th class="cal-th">DIMANCHE</th></tr></thead><tbody>"""
+<table class="cal-table"><thead><tr><th class="cal-th">LUN</th><th class="cal-th">MAR</th><th class="cal-th">MER</th><th class="cal-th">JEU</th><th class="cal-th">VEN</th><th class="cal-th">SAM</th><th class="cal-th">DIM</th></tr></thead><tbody>"""
 
     for week in month_days:
         html_code += "<tr>"
@@ -1330,7 +1493,7 @@ with tab_cal:
         html_code += "</tr>"
 
     html_code += "</tbody></table></body></html>"
-    components.html(html_code, height=680, scrolling=True)
+    components.html(html_code, height=620, scrolling=True)
 
     st.divider()
     st.markdown("#### ⚡ Accès direct & Déclaration de participation sur ce mois")
@@ -1369,7 +1532,7 @@ with tab_cal:
                     with st.form(f"form_cal_rapide_{c_key_r}"):
                         nom_r = st.selectbox("Membre", liste_membres, key=f"nom_{c_key_r}") if liste_membres else st.text_input("Nom", key=f"nom_{c_key_r}")
                         dist_r = st.text_input("Distance choisie", key=f"dist_{c_key_r}")
-                        sub_r = st.form_submit_button("Enregistrer ma participation")
+                        sub_r = st.form_submit_button("Enregistrer ma participation", use_container_width=True)
                         if sub_r and nom_r:
                             nouvelle_inscr = pd.DataFrame([{
                                 "Horodatage": datetime.now().strftime("%d/%m/%Y %H:%M"), "Date": str(infos_r['Date']), "Lieu": str(infos_r['Lieu']),            
@@ -1401,7 +1564,7 @@ with tab_carte:
         plage_dates = st.date_input("🗓️ Plage de dates :", value=(min_d, max_d), min_value=min_d, max_value=max_d)
         
     with col_c3:
-        st.write(""); st.write("")
+        st.write("")
         filtre_inscrits = st.checkbox("🚩 Courses avec Raids Dingues uniquement", value=False)
         
     if isinstance(plage_dates, (tuple, list)) and len(plage_dates) == 2:
@@ -1463,7 +1626,7 @@ with tab_carte:
                     icon=folium.Icon(color=icon_color, icon=icon_name, prefix=icon_prefix)
                 ).add_to(m)
                 
-        map_data = st_folium(m, width="100%", height=600, key="map_courses_v8", returned_objects=["last_object_clicked_tooltip"])
+        map_data = st_folium(m, width="100%", height=500, key="map_courses_v8", returned_objects=["last_object_clicked_tooltip"])
     
     with col_details:
         st.write("### 📜 Palmarès de la course")
@@ -1473,7 +1636,7 @@ with tab_carte:
             course_cliquee_label = clicked_tooltip.rsplit(" (", 1)[0].strip()
         
         if not course_cliquee_label:
-            st.info("👈 Clique sur un marqueur de la carte pour afficher la liste des participants.")
+            st.info("👈 Touche un marqueur de la carte pour afficher la liste des participants.")
         else:
             infos_matches = df_courses[df_courses["Label_Unique"] == course_cliquee_label]
             if infos_matches.empty:
@@ -1538,7 +1701,7 @@ with tab_membre:
             
             with col_pic:
                 if photo_path:
-                    st.image(photo_path, width=380)
+                    st.image(photo_path, width=320)
                 
             p_membre = df_participations[df_participations["Nom_Membre"].apply(strip_accents) == strip_accents(membre_choisi)] if not df_participations.empty else pd.DataFrame()
             
@@ -1761,7 +1924,6 @@ with tab_stats_glob:
 
 # ================= PIED DE PAGE : FRISE DES SPORTS =================
 st.write("")
-st.write("")
 
 frise_b64 = get_img_base64(["frise_sports.png", "frise_sports.jpg", "frise.png", "frise.jpg"])
 
@@ -1770,12 +1932,12 @@ if frise_b64:
     <div style="
         background-color: #990d0d;
         border-radius: 10px;
-        padding: 14px 20px;
-        margin-top: 24px;
+        padding: 12px 16px;
+        margin-top: 20px;
         text-align: center;
         box-shadow: 0 3px 10px rgba(0,0,0,0.12);
     ">
-        <img src="{frise_b64}" style="max-width: 100%; max-height: 130px; object-fit: contain;" alt="Course d'orientation, Trail, VTT, Raid Multisports"/>
+        <img src="{frise_b64}" style="max-width: 100%; max-height: 120px; object-fit: contain;" alt="Course d'orientation, Trail, VTT, Raid Multisports"/>
     </div>
     """, unsafe_allow_html=True)
 else:
@@ -1784,29 +1946,29 @@ else:
         background: linear-gradient(135deg, #990d0d 0%, #7a0909 100%);
         color: #ffffff;
         border-radius: 10px;
-        padding: 22px 16px;
-        margin-top: 28px;
+        padding: 18px 14px;
+        margin-top: 22px;
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-        gap: 16px;
+        grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+        gap: 12px;
         text-align: center;
         box-shadow: 0 3px 10px rgba(153, 13, 13, 0.2);
     ">
         <div>
-            <div style="font-size: 36px; margin-bottom: 6px;">🧭</div>
-            <div style="font-size: 13px; font-weight: 800; letter-spacing: 1px;">COURSE D'ORIENTATION</div>
+            <div style="font-size: 30px; margin-bottom: 4px;">🧭</div>
+            <div style="font-size: 12px; font-weight: 800; letter-spacing: 0.8px;">COURSE D'ORIENTATION</div>
         </div>
         <div>
-            <div style="font-size: 36px; margin-bottom: 6px;">🏃‍♂️</div>
-            <div style="font-size: 13px; font-weight: 800; letter-spacing: 1px;">TRAIL</div>
+            <div style="font-size: 30px; margin-bottom: 4px;">🏃‍♂️</div>
+            <div style="font-size: 12px; font-weight: 800; letter-spacing: 0.8px;">TRAIL</div>
         </div>
         <div>
-            <div style="font-size: 36px; margin-bottom: 6px;">🚵‍♂️</div>
-            <div style="font-size: 13px; font-weight: 800; letter-spacing: 1px;">VTT</div>
+            <div style="font-size: 30px; margin-bottom: 4px;">🚵‍♂️</div>
+            <div style="font-size: 12px; font-weight: 800; letter-spacing: 0.8px;">VTT</div>
         </div>
         <div>
-            <div style="font-size: 36px; margin-bottom: 6px;">🛶</div>
-            <div style="font-size: 13px; font-weight: 800; letter-spacing: 1px;">RAID MULTISPORTS</div>
+            <div style="font-size: 30px; margin-bottom: 4px;">🛶</div>
+            <div style="font-size: 12px; font-weight: 800; letter-spacing: 0.8px;">RAID MULTISPORTS</div>
         </div>
     </div>
     """, unsafe_allow_html=True)
