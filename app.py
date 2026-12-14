@@ -942,7 +942,7 @@ course_url = st.query_params.get("course", None)
 if course_url:
     if course_url in liste_courses_labels:
         st.session_state["sb_course_fiche"] = course_url
-        st.toast(f"🎯 Course sélectionnée : {course_url}", icon="🏃‍♂️")
+        st.session_state["course_jyvais_direct"] = course_url
     st.query_params.clear()
 
 # --- FILTRAGE STRICT À DATE & AVEC INSCRITS ---
@@ -959,18 +959,33 @@ df_participations_a_date = df_participations[
     df_participations['Course_Key'].isin(df_courses_a_date['Course_Key'])
 ].copy()
 
-# --- BANDEAU D'INDICATEURS CLÉS ---
+# --- BANDEAU D'INDICATEURS CLÉS (COMPACT SUR PC ET MOBILE) ---
 kpi_events = df_courses_a_date["Label_Unique"].nunique()
 kpi_inscriptions = len(df_participations_a_date)
 kpi_depts = df_courses_a_date["Dept_Code"].dropna().nunique()
 
-col_k1, col_k2, col_k3 = st.columns(3)
-with col_k1:
-    st.metric(f"📅 Événements courus ({titre_annees})", kpi_events)
-with col_k2:
-    st.metric(f"✍️ Inscriptions à date ({titre_annees})", kpi_inscriptions)
-with col_k3:
-    st.metric("🗺️ Départements parcourus", kpi_depts)
+st.markdown(f"""
+<div style="
+    display: flex;
+    justify-content: space-around;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    background-color: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 8px 14px;
+    margin-bottom: 12px;
+    font-size: 13.5px;
+    color: #1e293b;
+">
+    <span>📅 <b>{kpi_events}</b> événements courus</span>
+    <span style="color: #cbd5e1;">•</span>
+    <span>✍️ <b>{kpi_inscriptions}</b> inscriptions à date</span>
+    <span style="color: #cbd5e1;">•</span>
+    <span>🗺️ <b>{kpi_depts}</b> départements</span>
+</div>
+""", unsafe_allow_html=True)
 
 # 4. Organisation en onglets (libellés courts adaptés au mobile)
 tab_agenda, tab_resultats, tab_fiche, tab_cal, tab_carte, tab_membre, tab_stats_km, tab_stats_glob = st.tabs([
@@ -988,6 +1003,55 @@ tab_agenda, tab_resultats, tab_fiche, tab_cal, tab_carte, tab_membre, tab_stats_
 with tab_agenda:
     st.subheader(f"🏃 Prochaines sorties ({titre_annees})")
     
+# Encart express déclenché par le bouton "🙋‍♂️ J'y vais"
+    if st.session_state.get("course_jyvais_direct") in liste_courses_labels:
+        c_direct = st.session_state["course_jyvais_direct"]
+        infos_dir = df_courses[df_courses["Label_Unique"] == c_direct].iloc[0]
+        url_dir, stat_dir = get_lien_info_row(infos_dir)
+
+        with st.container(border=True):
+            col_t_dir, col_x_dir = st.columns([5, 1])
+            with col_t_dir:
+                st.markdown(f"### 🙋‍♂️ Je m'inscris au suivi : **{c_direct}**")
+                st.caption(f"📍 {infos_dir['Lieu']} • 🗓 {infos_dir['Date']} • 🏃 {infos_dir['Type de course']} ({infos_dir['Détail']})")
+            with col_x_dir:
+                if st.button("✖ Fermer", key="close_jyvais_direct"):
+                    del st.session_state["course_jyvais_direct"]
+                    st.rerun()
+
+            if stat_dir == "url":
+                st.warning(f"ℹ️ **Rappel :** Cet ajout met à jour le suivi du club mais ne vaut pas inscription officielle : [Site organisateur ↗]({url_dir})")
+            elif stat_dir == "complet":
+                st.error("🛑 **Attention :** Épreuve notée COMPLET chez l'organisateur.")
+
+            with st.form("form_jyvais_direct"):
+                col_jd1, col_jd2 = st.columns([1.5, 1])
+                with col_jd1:
+                    nom_dir = st.selectbox("Ton Nom / Prénom :", liste_membres, key="sel_nom_direct") if liste_membres else st.text_input("Ton Prénom et Nom :", key="txt_nom_direct")
+                with col_jd2:
+                    dist_dir = st.text_input("Distance choisie (ex : 15 km) :", key="dist_direct")
+                sub_dir = st.form_submit_button("✅ Enregistrer ma participation", use_container_width=True)
+
+                if sub_dir and nom_dir:
+                    nouvelle_inscr = pd.DataFrame([{
+                        "Horodatage": datetime.now().strftime("%d/%m/%Y %H:%M"),
+                        "Date": str(infos_dir['Date']),
+                        "Lieu": str(infos_dir['Lieu']),
+                        "Nom_Membre": str(nom_dir),
+                        "Nom_Course": str(infos_dir['Nom de la course']),
+                        "Distance": str(dist_dir),
+                        "Statut": "Inscrit",
+                        "Resultat": ""
+                    }])
+                    df_updated = pd.concat([df_participations_raw, nouvelle_inscr], ignore_index=True)
+                    cols_to_drop = [c for c in ['Km_Calc', 'Course_Key', 'Date_dt', 'Annee'] if c in df_updated.columns]
+                    if cols_to_drop:
+                        df_updated = df_updated.drop(columns=cols_to_drop)
+                    conn.update(worksheet="PARTICIPATIONS", data=df_updated)
+                    del st.session_state["course_jyvais_direct"]
+                    st.success(f"Merci {nom_dir} ! Ta participation à **{infos_dir['Nom de la course']}** est enregistrée.")
+                    st.rerun()
+   
     today_date = datetime.now().date()
     courses_futures = df_courses[
         (df_courses['Date_dt'].notna()) & 
