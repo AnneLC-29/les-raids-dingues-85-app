@@ -779,9 +779,10 @@ with col_k3:
 
 st.divider()
 
-# 4. Organisation en onglets (Agenda Raids Dingues en 1er)
-tab_agenda, tab_fiche, tab_cal, tab_carte, tab_membre, tab_stats_km, tab_stats_glob = st.tabs([
+# 4. Organisation en onglets (Agenda en 1er, Derniers résultats en 2e)
+tab_agenda, tab_resultats, tab_fiche, tab_cal, tab_carte, tab_membre, tab_stats_km, tab_stats_glob = st.tabs([
     "🏃 Agenda Raids Dingues",
+    "🏅 Derniers résultats",
     "📋 Fiche Course & Participation", 
     "📅 Calendrier Mensuel", 
     "🗺️ Carte des courses", 
@@ -999,7 +1000,140 @@ with tab_agenda:
                 st.success(f"Merci {membre_ag_choisi} ! Ta participation à **{infos_c['Nom de la course']}** a été ajoutée au suivi du club.")
                 st.rerun()
 
-# --- TAB 2 : FICHE COURSE & PARTICIPATION ---
+# --- TAB 2 : DERNIERS RÉSULTATS (DU PLUS RÉCENT AU PLUS ANCIEN) ---
+with tab_resultats:
+    st.subheader(f"🏅 Derniers résultats du club ({titre_annees})")
+
+    today_date_res = datetime.now().date()
+    df_res_base = df_participations[
+        (df_participations['Date_dt'].notna()) &
+        (df_participations['Date_dt'].dt.date <= today_date_res)
+    ].copy()
+
+    if df_res_base.empty:
+        st.info("Aucune course passée avec des membres enregistrés sur cette sélection.")
+    else:
+        col_r_f1, col_r_f2 = st.columns([1.5, 1.5])
+        with col_r_f1:
+            filtre_res_uniquement = st.checkbox(
+                "🏆 Afficher uniquement les lignes avec un résultat / chrono saisi",
+                value=False,
+                key="chk_only_results"
+            )
+        with col_r_f2:
+            membres_res_liste = ["Tous les membres"] + sorted(
+                df_res_base['Nom_Membre'].dropna().unique().tolist(),
+                key=lambda x: strip_accents(x)
+            )
+            filtre_membre_res = st.selectbox("👤 Filtrer par membre :", membres_res_liste, key="sel_membre_res")
+
+        if filtre_res_uniquement:
+            df_res_base = df_res_base[df_res_base['Resultat'].astype(str).str.strip() != ""].copy()
+
+        if filtre_membre_res != "Tous les membres":
+            df_res_base = df_res_base[df_res_base['Nom_Membre'] == filtre_membre_res].copy()
+
+        if df_res_base.empty:
+            st.info("Aucun résultat ne correspond à ce filtre.")
+        else:
+            # Association avec le type de course depuis df_courses
+            df_c_meta = df_courses[['Course_Key', 'Annee', 'Catégorie', 'Lieu']].drop_duplicates(subset=['Course_Key', 'Annee'])
+            df_res_merged = df_res_base.merge(df_c_meta, on=['Course_Key', 'Annee'], how='left', suffixes=('', '_ref'))
+            df_res_merged['Catégorie'] = df_res_merged['Catégorie'].fillna('Autres')
+
+            # Compteurs synthétiques
+            nb_courses_res = df_res_merged[['Course_Key', 'Annee', 'Date']].drop_duplicates().shape[0]
+            nb_podiums = sum(
+                1 for v in df_res_merged['Resultat']
+                if get_rank_number(v) in [1, 2, 3]
+            )
+
+            col_kr1, col_kr2, col_kr3 = st.columns(3)
+            with col_kr1:
+                st.metric("🏁 Courses courues", nb_courses_res)
+            with col_kr2:
+                st.metric("👥 Participations", len(df_res_merged))
+            with col_kr3:
+                st.metric("🏆 Podiums (Top 3)", nb_podiums)
+
+            # Regroupement par course trié de la date la plus récente à la plus ancienne
+            df_res_merged = df_res_merged.sort_values(
+                by=['Date_dt', 'Nom_Course', 'Km_Calc', 'Nom_Membre'],
+                ascending=[False, True, False, True]
+            )
+
+            table_res_html = """
+            <style>
+                .res-table { width: 100%; border-collapse: collapse; font-size: 14px; background-color: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.08); margin-top: 10px; }
+                .res-table th { background-color: #f8fafc; color: #475569; font-weight: 600; text-align: left; padding: 12px 14px; border-bottom: 2px solid #e2e8f0; white-space: nowrap; }
+                .res-table td { padding: 12px 14px; border-bottom: 1px solid #f1f5f9; vertical-align: top; color: #1e293b; }
+                .res-table tr:hover td { background-color: #f8fafc; }
+                .badge-res { display: inline-block; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 12.5px; background-color: #f1f5f9; color: #0f172a; margin-left: 4px; }
+                .badge-podium { background-color: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+            </style>
+            <div style="overflow-x: auto;">
+            <table class="res-table">
+                <thead>
+                    <tr>
+                        <th>Date</th>
+                        <th>Course &amp; Lieu</th>
+                        <th>Discipline</th>
+                        <th>Résultats des Raids Dingues</th>
+                    </tr>
+                </thead>
+                <tbody>
+            """
+
+            grouped_courses = df_res_merged.groupby(['Date_dt', 'Nom_Course', 'Annee'], sort=False)
+            for (dt_val, nom_course, annee_val), grp in grouped_courses:
+                date_str = dt_val.strftime("%d/%m/%Y") if pd.notna(dt_val) else ""
+                lieu_val = str(grp['Lieu'].iloc[0]).strip()
+                if not lieu_val and 'Lieu_ref' in grp.columns:
+                    lieu_val = str(grp['Lieu_ref'].iloc[0]).strip()
+                disc_val = str(grp['Catégorie'].iloc[0]).strip()
+
+                lignes_membres = []
+                for _, rm in grp.iterrows():
+                    nom_esc = html.escape(str(rm['Nom_Membre']).strip())
+                    dist_raw = str(rm.get('Distance', '')).strip()
+                    dist_txt = f" ({html.escape(dist_raw)})" if dist_raw and dist_raw.lower() not in ['x', '0', '0.0', 'nan', 'none'] else ""
+                    res_raw = str(rm.get('Resultat', '')).strip()
+                    statut_raw = str(rm.get('Statut', '')).strip()
+
+                    if res_raw:
+                        res_fmt = html.escape(format_resultat_avec_emoji(res_raw))
+                        rk = get_rank_number(res_raw)
+                        cls_badge = "badge-res badge-podium" if rk in [1, 2, 3] else "badge-res"
+                        badge_html = f'<span class="{cls_badge}">{res_fmt}</span>'
+                    else:
+                        badge_html = f'<span style="color: #64748b; font-size: 12.5px;">({html.escape(statut_raw)})</span>' if statut_raw else ""
+
+                    lignes_membres.append(
+                        f"<div style='margin-bottom: 4px;'>• <b>{nom_esc}</b>{dist_txt} {badge_html}</div>"
+                    )
+
+                membres_block = "".join(lignes_membres)
+                table_res_html += f"""
+                    <tr>
+                        <td style="white-space: nowrap; font-weight: 600;">{date_str}</td>
+                        <td>
+                            <div style="font-weight: 600; color: #0f172a;">{html.escape(str(nom_course))}</div>
+                            <div style="font-size: 12px; color: #64748b; margin-top: 2px;">📍 {html.escape(lieu_val)}</div>
+                        </td>
+                        <td style="font-size: 13px; color: #475569; white-space: nowrap;">{html.escape(disc_val)}</td>
+                        <td style="line-height: 1.45; min-width: 280px;">{membres_block}</td>
+                    </tr>
+                """
+
+            table_res_html += """
+                </tbody>
+            </table>
+            </div>
+            """
+            table_res_clean = "\n".join(line.strip() for line in table_res_html.splitlines() if line.strip())
+            st.markdown(table_res_clean, unsafe_allow_html=True)
+
+# --- TAB 3 : FICHE COURSE & PARTICIPATION ---
 with tab_fiche:
     st.subheader("📅 Sélectionner une course")
     if len(liste_courses_labels) == 0:
@@ -1110,7 +1244,7 @@ with tab_fiche:
                     st.success(f"Merci {nom} ! Ta participation a été ajoutée au suivi du club.")
                     st.rerun()
 
-# --- TAB 3 : CALENDRIER VISUEL ---
+# --- TAB 4 : CALENDRIER VISUEL ---
 with tab_cal:
     st.subheader(f"📅 Vue Calendrier Mensuel ({titre_annees})")
     
@@ -1249,7 +1383,7 @@ with tab_cal:
                             st.success(f"Merci {nom_r} ! Participation ajoutée au suivi.")
                             st.rerun()
 
-# --- TAB 4 : CARTE INTERACTIVE & PANNEAU DROIT ---
+# --- TAB 5 : CARTE INTERACTIVE & PANNEAU DROIT ---
 with tab_carte:
     st.subheader("🗺️ Localisation des courses & Détails")
     
@@ -1373,7 +1507,7 @@ with tab_carte:
             st.caption("💡 Astuce : pour forcer la position exacte d'un départ (forêt, base de loisirs, étranger), ajoute une colonne **GPS** dans Google Sheets et colle les coordonnées copiées depuis Google Maps (ex : `46.6705, -1.4265`).")
             st.dataframe(df_diag, hide_index=True, use_container_width=True)
 
-# --- TAB 5 : FICHE MEMBRE ET SUIVI ---
+# --- TAB 6 : FICHE MEMBRE ET SUIVI ---
 with tab_membre:
     st.subheader("👤 Suivi individuel des membres")
     membres_dispos = liste_membres if liste_membres else sorted(df_participations["Nom_Membre"].dropna().unique().tolist())
@@ -1436,7 +1570,7 @@ with tab_membre:
                 styled_details = details_membre[disp_cols_m].style.apply(style_rank_rows, axis=1)
                 st.dataframe(styled_details, hide_index=True, use_container_width=True)
 
-# --- TAB 6 : CLASSEMENT KILOMETRIQUE ---
+# --- TAB 7 : CLASSEMENT KILOMETRIQUE ---
 with tab_stats_km:
     col_km_title, col_km_metric = st.columns([2, 1])
     
@@ -1492,7 +1626,7 @@ with tab_stats_km:
             hide_index=True
         )
 
-# --- TAB 7 : STATISTIQUES GLOBALES ---
+# --- TAB 8 : STATISTIQUES GLOBALES ---
 with tab_stats_glob:
     st.subheader(f"📊 Statistiques Récapitulatives (Événements courus à date — {titre_annees})")
     
