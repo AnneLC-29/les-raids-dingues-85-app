@@ -1228,7 +1228,7 @@ with tab_resultats:
             st.markdown("\n".join(l.strip() for l in table_res_html.splitlines() if l.strip()), unsafe_allow_html=True)
 
 # ==============================================================================
-# TAB 3 : FICHE COURSE & PARTICIPATION (FILTRE UNIQUE + GOOGLE CALENDAR + AFFICHE)
+# TAB 3 : FICHE COURSE & PARTICIPATION (COURSES À VENIR PAR DÉFAUT)
 # ==============================================================================
 with tab_fiche:
     st.subheader(f"📋 Consulter une course & participer ({titre_annees})")
@@ -1237,17 +1237,34 @@ with tab_fiche:
     if courses_triees.empty:
         st.warning("Aucune course disponible pour cette sélection.")
     else:
-        col_f1, col_f2 = st.columns([1, 2])
+        col_f0, col_f1, col_f2 = st.columns([1.2, 1, 2])
+        with col_f0:
+            afficher_passees = st.checkbox(
+                "🕒 Inclure les courses passées",
+                value=False,
+                key="chk_courses_passees_fiche"
+            )
+
+        # Filtrage sur les dates à venir (sauf si la case est cochée)
+        today_fiche = pd.Timestamp(datetime.now().date())
+        if not afficher_passees:
+            courses_dispo = courses_triees[
+                (courses_triees['Date_dt'].isna()) |
+                (courses_triees['Date_dt'] >= today_fiche)
+            ].copy()
+        else:
+            courses_dispo = courses_triees.copy()
+
         with col_f1:
-            depts_list = ["Tous"] + sorted(courses_triees['Dept_Code'].dropna().unique().tolist())
+            depts_list = ["Tous"] + sorted(courses_dispo['Dept_Code'].dropna().unique().tolist())
             filtre_dept = st.selectbox("Département :", depts_list, key="f_dept_fiche")
 
-        courses_filtrees = courses_triees if filtre_dept == "Tous" else courses_triees[courses_triees['Dept_Code'] == filtre_dept]
+        courses_filtrees = courses_dispo if filtre_dept == "Tous" else courses_dispo[courses_dispo['Dept_Code'] == filtre_dept]
         liste_labels = courses_filtrees['Label_Unique'].tolist()
 
         with col_f2:
             if not liste_labels:
-                st.warning("Aucune course dans ce département.")
+                st.warning("Aucune course à venir pour ce filtre.")
                 selected_label = None
             else:
                 def_idx = 0
@@ -1340,21 +1357,31 @@ with tab_fiche:
 # ==============================================================================
 with tab_cal:
     st.subheader(f"📅 Calendrier Mensuel ({titre_annees})")
+
+    annees_cal_dispo = sorted(df_courses['Annee'].dropna().unique().tolist())
     mois_noms = [f"{i:02d} - {MOIS_FR[i]}" for i in range(1, 13)]
-    col_c1, col_c2 = st.columns(2)
+
+    col_c0, col_c1, col_c2 = st.columns([1, 1.2, 1.5])
+    with col_c0:
+        default_y_idx = annees_cal_dispo.index(str(datetime.now().year)) if str(datetime.now().year) in annees_cal_dispo else 0
+        annee_cal = st.selectbox("Année :", annees_cal_dispo, index=default_y_idx, key="sel_annee_cal")
     with col_c1:
-        mois_choisi = st.selectbox("Mois :", mois_noms, index=datetime.now().month - 1)
+        mois_choisi = st.selectbox("Mois :", mois_noms, index=datetime.now().month - 1, key="sel_mois_cal")
     with col_c2:
-        type_cal = st.selectbox("Discipline :", ["Toutes"] + sorted(df_courses['Catégorie'].unique().tolist()))
+        type_cal = st.selectbox("Discipline :", ["Toutes"] + sorted(df_courses['Catégorie'].unique().tolist()), key="sel_type_cal")
 
     num_mois = int(mois_choisi.split(" - ")[0])
-    df_cal = df_courses[df_courses['Date_dt'].dt.month == num_mois].copy()
+    df_cal = df_courses[
+        (df_courses['Date_dt'].dt.year == int(annee_cal)) &
+        (df_courses['Date_dt'].dt.month == num_mois)
+    ].copy()
+
     if type_cal != "Toutes":
         df_cal = df_cal[df_cal['Catégorie'] == type_cal]
     df_cal = df_cal.sort_values(by=['Date_dt', 'Nom de la course'])
 
     if df_cal.empty:
-        st.info("Aucune course répertoriée pour ce mois et ce filtre.")
+        st.info(f"Aucune course répertoriée pour {MOIS_FR[num_mois]} {annee_cal} avec ce filtre.")
     else:
         cal_display = []
         for _, r in df_cal.iterrows():
