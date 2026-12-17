@@ -591,17 +591,44 @@ def load_all_data():
 df_courses_all, df_participations_all, df_participations_raw, liste_membres, sexe_dict = load_all_data()
 
 def append_participation(row_dict):
-    """Lit la version fraîche (ttl=0) avant d'écrire pour limiter tout écrasement concurrent."""
+    """Met à jour la ligne existante si le membre est déjà inscrit sur cette course, sinon l'ajoute."""
     try:
         df_fresh = conn.read(worksheet="PARTICIPATIONS", ttl=0)
         if df_fresh is None or df_fresh.empty:
             df_fresh = df_participations_raw.copy()
     except Exception:
         df_fresh = df_participations_raw.copy()
-    df_upd = pd.concat([df_fresh, pd.DataFrame([row_dict])], ignore_index=True)
-    cols_drop = [c for c in ['Km_Calc', 'Course_Key', 'Date_dt', 'Annee'] if c in df_upd.columns]
+
+    # Nettoyage des colonnes calculées éventuelles
+    cols_drop = [c for c in ['Km_Calc', 'Course_Key', 'Date_dt', 'Annee'] if c in df_fresh.columns]
     if cols_drop:
-        df_upd = df_upd.drop(columns=cols_drop)
+        df_fresh = df_fresh.drop(columns=cols_drop)
+
+    # Clé de comparaison : même membre (sans accents/casse) + même course
+    membre_new_key = strip_accents(format_nom_prenom(row_dict.get("Nom_Membre", "")))
+    course_new_key = normalize_course_key(row_dict.get("Nom_Course", ""))
+    date_new_str = str(row_dict.get("Date", "")).strip()
+
+    mask_exist = pd.Series(False, index=df_fresh.index)
+    if not df_fresh.empty and "Nom_Membre" in df_fresh.columns and "Nom_Course" in df_fresh.columns:
+        m_keys = df_fresh["Nom_Membre"].fillna("").astype(str).apply(lambda x: strip_accents(format_nom_prenom(x)))
+        c_keys = df_fresh["Nom_Course"].fillna("").astype(str).apply(normalize_course_key)
+        d_keys = df_fresh["Date"].fillna("").astype(str).str.strip() if "Date" in df_fresh.columns else pd.Series("", index=df_fresh.index)
+        mask_exist = (m_keys == membre_new_key) & (c_keys == course_new_key) & (d_keys == date_new_str)
+
+    if mask_exist.any():
+        idx = df_fresh[mask_exist].index[0]
+        df_fresh.loc[idx, "Horodatage"] = row_dict.get("Horodatage", df_fresh.loc[idx, "Horodatage"])
+        if str(row_dict.get("Distance", "")).strip():
+            df_fresh.loc[idx, "Distance"] = row_dict["Distance"]
+        if str(row_dict.get("Statut", "")).strip():
+            df_fresh.loc[idx, "Statut"] = row_dict["Statut"]
+        if str(row_dict.get("Resultat", "")).strip():
+            df_fresh.loc[idx, "Resultat"] = row_dict["Resultat"]
+        df_upd = df_fresh
+    else:
+        df_upd = pd.concat([df_fresh, pd.DataFrame([row_dict])], ignore_index=True)
+
     conn.update(worksheet="PARTICIPATIONS", data=df_upd)
     st.cache_data.clear()
 
