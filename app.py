@@ -343,6 +343,27 @@ def parse_km_from_distance(val):
         except Exception:
             return 0.0
     return 0.0
+def extract_distances_list(detail_str):
+    """Extrait la liste des distances en km présentes dans la colonne Détail (ex: '5 ou 12 Km' -> [5.0, 12.0])."""
+    if pd.isna(detail_str) or not str(detail_str).strip():
+        return []
+    s = str(detail_str).lower()
+    dists = []
+    if 'marathon' in s and 'semi' not in s:
+        dists.append(42.2)
+    if 'semi' in s:
+        dists.append(21.1)
+    # On retire les durées (ex: 24h, 2h30) et les dénivelés (ex: 1200m d+, d+ 800)
+    s_clean = re.sub(r'\d+\s*h\s*\d*', ' ', s)
+    s_clean = re.sub(r'd\+\s*\d+|\d+\s*m\b', ' ', s_clean)
+    for num in re.findall(r'\d+(?:[.,]\d+)?', s_clean):
+        try:
+            val = float(num.replace(',', '.'))
+            if 1.0 <= val <= 300.0:
+                dists.append(val)
+        except Exception:
+            pass
+    return dists
 
 def get_rank_number(res_str):
     if pd.isna(res_str) or not str(res_str).strip():
@@ -1255,15 +1276,14 @@ with tab_fiche:
     if courses_triees.empty:
         st.warning("Aucune course disponible pour cette sélection.")
     else:
-        col_f0, col_f1, col_f2 = st.columns([1.2, 1, 2])
+        col_f0, col_f1, col_f2 = st.columns([1, 1, 1])
         with col_f0:
             afficher_passees = st.checkbox(
-                "🕒 Inclure les courses passées",
+                "🕒 Inclure passées",
                 value=False,
                 key="chk_courses_passees_fiche"
             )
 
-        # Filtrage sur les dates à venir (sauf si la case est cochée)
         today_fiche = pd.Timestamp(datetime.now().date())
         if not afficher_passees:
             courses_dispo = courses_triees[
@@ -1275,21 +1295,53 @@ with tab_fiche:
 
         with col_f1:
             depts_list = ["Tous"] + sorted(courses_dispo['Dept_Code'].dropna().unique().tolist())
-            filtre_dept = st.selectbox("Département :", depts_list, key="f_dept_fiche")
-
-        courses_filtrees = courses_dispo if filtre_dept == "Tous" else courses_dispo[courses_dispo['Dept_Code'] == filtre_dept]
-        liste_labels = courses_filtrees['Label_Unique'].tolist()
+            filtre_dept = st.selectbox("📍 Département :", depts_list, key="f_dept_fiche")
 
         with col_f2:
-            if not liste_labels:
-                st.warning("Aucune course à venir pour ce filtre.")
-                selected_label = None
-            else:
-                def_idx = 0
-                prev = st.session_state.get("sb_course_fiche", "")
-                if prev in liste_labels:
-                    def_idx = liste_labels.index(prev)
-                selected_label = st.selectbox("🔎 Choisis une course :", liste_labels, index=def_idx, key="sb_course_fiche")
+            filtre_dist = st.selectbox(
+                "📏 Distance souhaitée :",
+                ["Toutes", "Moins de 15 km", "15 à 30 km", "Plus de 30 km"],
+                key="f_dist_fiche"
+            )
+
+        courses_filtrees = courses_dispo if filtre_dept == "Tous" else courses_dispo[courses_dispo['Dept_Code'] == filtre_dept]
+
+        # Filtrage par distance
+        if filtre_dist != "Toutes":
+            def match_dist(detail_val):
+                ds = extract_distances_list(detail_val)
+                if not ds:
+                    return False
+                if filtre_dist == "Moins de 15 km":
+                    return any(d <= 15.0 for d in ds)
+                elif filtre_dist == "15 à 30 km":
+                    return any(15.0 < d <= 30.0 for d in ds)
+                elif filtre_dist == "Plus de 30 km":
+                    return any(d > 30.0 for d in ds)
+                return True
+
+            courses_filtrees = courses_filtrees[courses_filtrees['Détail'].apply(match_dist)].copy()
+
+        liste_labels = courses_filtrees['Label_Unique'].tolist()
+
+        if not liste_labels:
+            st.warning("Aucune course ne correspond à ces critères.")
+            selected_label = None
+        else:
+            # Petit récapitulatif visuel quand un filtre est actif
+            if filtre_dept != "Tous" or filtre_dist != "Toutes":
+                with st.expander(f"📋 Voir les {len(liste_labels)} course(s) correspondante(s)", expanded=True):
+                    st.dataframe(
+                        courses_filtrees[['Date', 'Nom de la course', 'Lieu', 'Catégorie', 'Détail']],
+                        hide_index=True,
+                        width="stretch"
+                    )
+
+            def_idx = 0
+            prev = st.session_state.get("sb_course_fiche", "")
+            if prev in liste_labels:
+                def_idx = liste_labels.index(prev)
+            selected_label = st.selectbox("🔎 Ouvrir la fiche d'une course :", liste_labels, index=def_idx, key="sb_course_fiche")
 
         if selected_label:
             course_info = courses_filtrees[courses_filtrees['Label_Unique'] == selected_label].iloc[0]
