@@ -1526,41 +1526,69 @@ with tab_carte:
             st.dataframe(df_diag, hide_index=True, width="stretch")
 
 # ==============================================================================
-# TAB 6 : FICHE MEMBRE (AVEC BADGES CLUB)
+# TAB 6 : FICHE MEMBRE (AVEC PHOTO + BADGES CLUB)
 # ==============================================================================
 with tab_membre:
     st.subheader("👤 Fiche Individuelle Membre")
-    membres_actifs = sorted(df_participations_all['Nom_Membre'].dropna().astype(str).str.strip().unique().tolist(), key=strip_accents)
+    membres_actifs = sorted(
+        df_participations_all['Nom_Membre'].dropna().astype(str).str.strip().unique().tolist(),
+        key=strip_accents
+    )
     membres_actifs = [m for m in membres_actifs if m and m.lower() != 'nan']
 
     if not membres_actifs:
         st.info("Aucune participation enregistrée pour le moment.")
     else:
-        membre_sel = st.selectbox("Sélectionne un coureur :", membres_actifs)
-        df_m_courses = df_participations_all[df_participations_all['Nom_Membre'] == membre_sel].copy()
-        df_m_courses = df_m_courses.merge(df_c_meta, on=['Course_Key', 'Annee'], how='left')
-        df_m_courses = df_m_courses.sort_values(by='Date_dt', ascending=False, na_position='last')
+        col_sel, col_pic = st.columns([2, 1.2])
 
-        col_mb1, col_mb2, col_mb3 = st.columns(3)
-        with col_mb1:
-            st.metric("🏁 Courses engagées", len(df_m_courses))
-        with col_mb2:
-            st.metric("📏 Km cumulés", f"{df_m_courses['Km_Calc'].sum():.1f} km")
-        with col_mb3:
-            st.metric("🏆 Podiums (Top 3)", sum(1 for v in df_m_courses['Resultat'] if get_rank_number(v) in [1, 2, 3]))
+        with col_sel:
+            membre_sel = st.selectbox("Sélectionne un coureur :", membres_actifs, key="sel_membre_fiche")
 
-        badges = get_member_badges(df_m_courses, df_c_meta)
-        if badges:
-            st.markdown(
-                "".join(f'<span class="club-badge">{html.escape(b)}</span>' for b in badges),
-                unsafe_allow_html=True
+            df_m_courses = df_participations_all[df_participations_all['Nom_Membre'] == membre_sel].copy()
+            df_m_courses = df_m_courses.merge(df_c_meta, on=['Course_Key', 'Annee'], how='left')
+            df_m_courses = df_m_courses.sort_values(by='Date_dt', ascending=False, na_position='last')
+
+            col_mb1, col_mb2, col_mb3 = st.columns(3)
+            with col_mb1:
+                st.metric("🏁 Courses engagées", len(df_m_courses))
+            with col_mb2:
+                st.metric("📏 Km cumulés", f"{df_m_courses['Km_Calc'].sum():.1f} km")
+            with col_mb3:
+                st.metric("🏆 Podiums (Top 3)", sum(1 for v in df_m_courses['Resultat'] if get_rank_number(v) in [1, 2, 3]))
+
+            badges = get_member_badges(df_m_courses, df_c_meta)
+            if badges:
+                st.markdown(
+                    "".join(f'<span class="club-badge">{html.escape(b)}</span>' for b in badges),
+                    unsafe_allow_html=True
+                )
+
+        # Recherche et affichage de la photo du membre à droite
+        with col_pic:
+            photo_path = None
+            m_clean = strip_accents(membre_sel)
+            prenom_seul = m_clean.split()[-1] if len(m_clean.split()) > 1 else m_clean
+            nom_seul = m_clean.split()[0] if len(m_clean.split()) > 1 else m_clean
+
+            fichiers_candidats = (
+                glob.glob("photos/*.png") + glob.glob("photos/*.jpg") + glob.glob("photos/*.jpeg") +
+                glob.glob("*.png") + glob.glob("*.jpg") + glob.glob("*.jpeg")
             )
+            for f in fichiers_candidats:
+                f_clean = strip_accents(os.path.basename(f))
+                if m_clean in f_clean or (len(prenom_seul) > 2 and prenom_seul in f_clean) or (len(nom_seul) > 2 and nom_seul in f_clean):
+                    photo_path = f
+                    break
+
+            if photo_path:
+                st.image(photo_path, width=280)
 
         df_m_disp = df_m_courses.copy()
         df_m_disp['Resultat'] = df_m_disp['Resultat'].apply(format_resultat_avec_emoji)
         st.dataframe(
             df_m_disp[['Date', 'Nom_Course', 'Lieu', 'Distance', 'Statut', 'Resultat']],
-            hide_index=True, width="stretch"
+            hide_index=True,
+            width="stretch"
         )
 
 # ==============================================================================
