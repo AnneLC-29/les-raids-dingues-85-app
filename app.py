@@ -347,8 +347,26 @@ def parse_km_from_distance(val):
 def get_rank_number(res_str):
     if pd.isna(res_str) or not str(res_str).strip():
         return None
-    m = re.search(r'^\s*(\d+)', str(res_str).strip())
-    return int(m.group(1)) if m else None
+    val = str(res_str).strip()
+
+    # 1. Recherche d'un podium féminin (ex: "1ère F", "2nde F", "3ème F", "2e Femme"...)
+    m_femme = re.search(
+        r'\b([123])\s*(?:er|ere|ère|e|eme|ème|nd|nde)?\s*(?:f|femme|fem|féminine|feminine)\b',
+        val,
+        flags=re.IGNORECASE
+    )
+    rank_f = int(m_femme.group(1)) if m_femme else None
+
+    # 2. Recherche du classement scratch au début de la chaîne (ex: "1 / 120")
+    m_scratch = re.search(r'^\s*(\d+)', val)
+    rank_s = int(m_scratch.group(1)) if m_scratch else None
+
+    # Si podium scratch (1, 2 ou 3) ET podium femme, on garde le meilleur rang
+    if rank_f is not None and rank_s in [1, 2, 3]:
+        return min(rank_f, rank_s)
+    if rank_f is not None:
+        return rank_f
+    return rank_s
 
 def format_resultat_avec_emoji(res_str):
     if pd.isna(res_str) or not str(res_str).strip():
