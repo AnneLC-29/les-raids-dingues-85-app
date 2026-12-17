@@ -1537,7 +1537,7 @@ with tab_membre:
         )
 
 # ==============================================================================
-# TAB 7 : CLASSEMENT KILOMÉTRIQUE (AVEC PODIUM)
+# TAB 7 : CLASSEMENT KILOMÉTRIQUE (AVEC PODIUM & SURLIGNAGE FEMMES)
 # ==============================================================================
 with tab_classement:
     st.subheader(f"🏆 Classement Kilométrique ({titre_annees})")
@@ -1548,10 +1548,34 @@ with tab_classement:
             Courses=('Nom_Course', 'count'),
             Km_Total=('Km_Calc', 'sum')
         ).sort_values(by=['Km_Total', 'Courses'], ascending=[False, False]).reset_index(drop=True)
+
+        # Récupération du sexe (H / F) depuis sexe_dict (chargé depuis l'onglet MEMBRES)
+        sexe_map = {'H': '👨 Homme', 'F': '👩 Femme'}
+        df_rank['Sexe'] = df_rank['Nom_Membre'].apply(
+            lambda m: sexe_map.get(sexe_dict.get(strip_accents(m), ''), '❓ Non renseigné')
+        )
+
         podium = {1: "🥇 1", 2: "🥈 2", 3: "🥉 3"}
         df_rank.insert(0, 'Rang', [podium.get(i, str(i)) for i in range(1, len(df_rank) + 1)])
         df_rank['Km_Total'] = df_rank['Km_Total'].round(1)
-        st.dataframe(df_rank, hide_index=True, width="stretch")
+
+        # Réorganisation propre des colonnes
+        df_rank_disp = df_rank[['Rang', 'Nom_Membre', 'Sexe', 'Courses', 'Km_Total']].rename(columns={
+            'Nom_Membre': 'Membre',
+            'Courses': 'Nb Courses',
+            'Km_Total': 'Distance Totale (km)'
+        })
+
+        def style_femmes(row):
+            if 'Femme' in str(row['Sexe']):
+                return ['background-color: #fef9c3; color: #1e293b; font-weight: 500;'] * len(row)
+            return [''] * len(row)
+
+        st.dataframe(
+            df_rank_disp.style.apply(style_femmes, axis=1).format({'Distance Totale (km)': '{:.1f} km'}),
+            hide_index=True,
+            width="stretch"
+        )
 
 # ==============================================================================
 # TAB 8 : STATISTIQUES GLOBALES
