@@ -462,7 +462,15 @@ def load_all_data():
     dfs_courses = []
     for sheet_name, default_year in [("BDD 2026", "2026"), ("BDD 2027", "2027")]:
         try:
-            df_tmp = conn.read(worksheet=sheet_name, ttl=0)
+            df_tmp = pd.DataFrame()
+            for h in [5, 0, 1, 4]:
+                try:
+                    cand = conn.read(worksheet=sheet_name, header=h, ttl=0)
+                    if cand is not None and not cand.empty and any("nom" in str(c).lower() and "course" in str(c).lower() for c in cand.columns):
+                        df_tmp = cand
+                        break
+                except Exception:
+                    continue
             if df_tmp is None or df_tmp.empty:
                 continue
             df_tmp = df_tmp.dropna(how='all').copy()
@@ -510,7 +518,7 @@ def load_all_data():
         if req_col not in df_c.columns:
             df_c[req_col] = ""
 
-    df_c['Date_dt'] = df_c['Date'].apply(parse_french_date)
+    df_c['Date_dt'] = pd.to_datetime(df_c['Date'].apply(parse_french_date), errors='coerce')
     df_c['Annee'] = df_c['Date_dt'].dt.year.fillna(pd.to_numeric(df_c['Annee_Sheet'], errors='coerce')).fillna(2026).astype(int).astype(str)
     df_c['Course_Key'] = df_c['Nom de la course'].apply(normalize_course_key)
     df_c['Dept_Code'] = df_c.apply(extract_dept_code, axis=1)
@@ -536,7 +544,7 @@ def load_all_data():
         if col not in df_p.columns:
             df_p[col] = ""
 
-    df_p['Date_dt'] = df_p['Date'].apply(parse_french_date)
+    df_p['Date_dt'] = pd.to_datetime(df_p['Date'].apply(parse_french_date), errors='coerce')
     df_p['Annee'] = df_p['Date_dt'].dt.year.fillna(2026).astype(int).astype(str)
     df_p['Course_Key'] = df_p['Nom_Course'].apply(normalize_course_key)
     df_p['Km_Calc'] = df_p['Distance'].apply(parse_km_from_distance)
