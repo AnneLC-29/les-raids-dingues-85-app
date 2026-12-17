@@ -12,6 +12,12 @@ import base64
 import requests
 from datetime import datetime, date, timedelta
 import plotly.express as px
+import folium
+from streamlit_folium import st_folium
+import random
+from geopy.geocoders import Nominatim
+
+geolocator = Nominatim(user_agent="raids_dingues_app_85_v2")
 
 # ==============================================================================
 # 1. CONFIGURATION DE LA PAGE
@@ -451,7 +457,129 @@ def get_member_badges(df_m, df_c_meta):
     if len(cats) >= 3:
         badges.append("🦎 Multi-terrains (3+ disciplines)")
     return badges
+PAYS_CODES = {
+    "ESP": "Spain", "ES": "Spain", "ESPAGNE": "Spain", "SPAIN": "Spain",
+    "POR": "Portugal", "PT": "Portugal", "PORTUGAL": "Portugal",
+    "ITA": "Italy", "IT": "Italy", "ITALIE": "Italy", "ITALY": "Italy",
+    "SUI": "Switzerland", "CH": "Switzerland", "SUISSE": "Switzerland",
+    "BEL": "Belgium", "BE": "Belgium", "BELGIQUE": "Belgium",
+    "AND": "Andorra", "ANDORRE": "Andorra",
+    "MAR": "Morocco", "MA": "Morocco", "MAROC": "Morocco",
+    "GBR": "United Kingdom", "UK": "United Kingdom", "ANGLETERRE": "United Kingdom",
+    "ALL": "Germany", "DE": "Germany", "ALLEMAGNE": "Germany",
+    "LUX": "Luxembourg", "LU": "Luxembourg",
+    "PB": "Netherlands", "NL": "Netherlands", "PAYS-BAS": "Netherlands"
+}
 
+def normalize_lieu(lieu):
+    if not lieu or pd.isna(lieu):
+        return ""
+    text = str(lieu).split('(')[0].replace('\xa0', ' ').replace('-', ' ').replace('/', ' ')
+    text = unicodedata.normalize('NFD', text)
+    text = ''.join(c for c in text if unicodedata.category(c) != 'Mn')
+    text = re.sub(r'\bST\b', 'SAINT', text)
+    text = re.sub(r'\bSTE\b', 'SAINTE', text)
+    return re.sub(r'\s+', ' ', text).strip().upper()
+
+def parse_lieu_details(lieu_str):
+    if pd.isna(lieu_str) or not str(lieu_str).strip():
+        return "", None, "France"
+    raw = str(lieu_str).strip()
+    match = re.search(r'\(([^)\s]+)\)?', raw)
+    code = match.group(1).strip().upper() if match else None
+    ville = raw.split('(')[0].replace('\xa0', ' ').strip()
+    ville_clean = re.sub(r'\b[Ss][Tt]\b\.?', 'Saint', ville)
+    ville_clean = re.sub(r'\b[Ss][Tt][Ee]\b\.?', 'Sainte', ville_clean).replace('/', ' sur ')
+    ville_clean = re.sub(r'\s+', ' ', ville_clean).strip()
+    if code in PAYS_CODES:
+        return ville_clean, None, PAYS_CODES[code]
+    if code and re.match(r'^(\d{1,3}|2A|2B)$', code):
+        return ville_clean, (code.zfill(2) if code.isdigit() and len(code) == 1 else code), "France"
+    return ville_clean, None, "France"
+
+def parse_gps_override(row):
+    if row is None:
+        return None, None
+    for col in row.index:
+        if str(col).strip().lower() in ["gps", "coordonnees", "coordonnées", "lat_lon", "latlon"]:
+            val = str(row[col]).strip()
+            if val and val.lower() not in ["nan", "none", ""]:
+                nums = re.findall(r'-?\d+\.\d+', val.replace(',', '.'))
+                if len(nums) >= 2:
+                    lat, lon = float(nums[0]), float(nums[1])
+                    if -90 <= lat <= 90 and -180 <= lon <= 180:
+                        return lat, lon
+    return None, None
+
+def get_icon_details(cat_course):
+    c = str(cat_course).upper()
+    if "ORIENTATION" in c or "RAID" in c:
+        return "compass", "fa"
+    elif "TRAIL" in c or "NATURE" in c:
+        return "tree", "fa"
+    elif "ROUTE" in c or "MARATHON" in c:
+        return "road", "fa"
+    elif "TRIATHLON" in c or "SWIMRUN" in c or "BIKE" in c or "MULTISPORT" in c:
+        return "bicycle", "fa"
+    elif "RANDO" in c or "MARCHE" in c:
+        return "blind", "fa"
+    return "flag", "fa"
+
+@st.cache_resource
+def get_runtime_geo_cache_v3():
+    return {}
+
+runtime_geo_cache = get_runtime_geo_cache_v3()
+
+def query_ban_strict(ville_q, dept):
+    query_str = f"{ville_q} {dept}".strip() if dept else ville_q
+    for place_type in ["municipality", None]:
+        try:
+            params = {"q": query_str, "limit": 5}
+            if place_type:
+                params["type"] = place_type
+            resp = requests.get("https://api-adresse.data.gouv.fr/search/", params=params, timeout=3)
+            if resp.status_code == 200:
+                for feat in resp.json().get("features", []):
+                    props = feat.get("properties", {})
+                    if props.get("score", 0) < 0.45:
+                        continue
+                    if dept and not (str(props.get("context", "")).startswith(dept) or str(props.get("postcode", "")).startswith(dept)):
+                        continue
+                    lon, lat = feat["geometry"]["coordinates"]
+                    return lat, lon
+        except Exception:
+            pass
+    return None, None
+
+def get_coords_expert(lieu_str, row=None):
+    lat_ov, lon_ov = parse_gps_override(row)
+    if lat_ov is not None and lon_ov is not None:
+        return lat_ov, lon_ov, "📍 Colonne GPS (Sheet)"
+    if not lieu_str or pd.isna(lieu_str):
+        return None, None, "❌ Lieu vide"
+    ville_clean, dept, pays = parse_lieu_details(lieu_str)
+    key_norm = normalize_lieu(ville_clean)
+    if not key_norm or key_norm.startswith('?') or key_norm.startswith('#'):
+        return None, None, "❌ Lieu inconnu (??)"
+    cache_key = (key_norm, dept or "", pays)
+    if cache_key in runtime_geo_cache:
+        return runtime_geo_cache[cache_key]
+    if pays == "France":
+        lat, lon = query_ban_strict(ville_clean, dept)
+        if lat and lon:
+            runtime_geo_cache[cache_key] = (lat, lon, "🇫🇷 API État (vérifié)")
+            return lat, lon, "🇫🇷 API État (vérifié)"
+    try:
+        q = f"{ville_clean}, {DEPTS_NAMES.get(dept, '')}, France" if (pays == "France" and dept) else f"{ville_clean}, {pays}"
+        loc = geolocator.geocode(q, timeout=3)
+        if loc:
+            runtime_geo_cache[cache_key] = (loc.latitude, loc.longitude, f"🌍 OpenStreetMap ({pays})")
+            return loc.latitude, loc.longitude, f"🌍 OpenStreetMap ({pays})"
+    except Exception:
+        pass
+    return None, None, f"❌ Introuvable ({ville_clean}, {pays})"
+    
 # ==============================================================================
 # 4. CONNEXION & CHARGEMENT DES DONNÉES (OPTIMISÉ TTL=300)
 # ==============================================================================
@@ -1134,33 +1262,130 @@ with tab_cal:
         st.dataframe(pd.DataFrame(cal_display), hide_index=True, width="stretch")
 
 # ==============================================================================
-# TAB 5 : CARTE DES COURSES (PAR DÉPARTEMENT)
+# TAB 5 : CARTE INTERACTIVE DES COURSES & PANNEAU DROIT
 # ==============================================================================
 with tab_carte:
-    st.subheader(f"🗺️ Répartition géographique ({titre_annees})")
-    df_map_depts = df_courses['Dept_Code'].dropna().value_counts().reset_index()
-    df_map_depts.columns = ['Code_Dept', 'Nombre de courses']
-    df_map_depts['Département'] = df_map_depts['Code_Dept'].apply(lambda c: f"{c} - {DEPTS_NAMES.get(c, 'Inconnu')}")
+    st.subheader("🗺️ Localisation des courses & Détails")
 
-    if df_map_depts.empty:
-        st.info("Aucun département exploitable sur cette sélection.")
+    col_c1, col_c2, col_c3 = st.columns([2, 2, 2])
+    with col_c1:
+        cat_choices = ["Toutes les courses"] + sorted(df_courses['Catégorie'].unique().tolist())
+        filtre_type = st.selectbox("🎯 Filtrer par discipline :", cat_choices, key="map_filtre_type")
+
+    dates_valides = df_courses['Date_dt'].dropna()
+    min_d = dates_valides.min().date() if not dates_valides.empty else date(2026, 1, 1)
+    max_d = dates_valides.max().date() if not dates_valides.empty else date(2027, 12, 31)
+
+    with col_c2:
+        plage_dates = st.date_input("🗓️ Plage de dates :", value=(min_d, max_d), min_value=min_d, max_value=max_d, key="map_plage_dates")
+
+    with col_c3:
+        st.write("")
+        filtre_inscrits = st.checkbox("🚩 Courses avec Raids Dingues uniquement", value=False, key="map_filtre_rd")
+
+    if isinstance(plage_dates, (tuple, list)) and len(plage_dates) == 2:
+        start_date, end_date = plage_dates[0], plage_dates[1]
+    elif isinstance(plage_dates, (tuple, list)) and len(plage_dates) == 1:
+        start_date = end_date = plage_dates[0]
     else:
-        col_m1, col_m2 = st.columns([1.2, 1.8])
-        with col_m1:
-            st.dataframe(df_map_depts[['Département', 'Nombre de courses']], hide_index=True, width="stretch")
-        with col_m2:
-            try:
-                geojson_fr = load_geojson_depts()
-                fig_map = px.choropleth(
-                    df_map_depts, geojson=geojson_fr, locations='Code_Dept',
-                    featureidkey='properties.code', color='Nombre de courses',
-                    hover_name='Département', color_continuous_scale='Reds'
+        start_date, end_date = min_d, max_d
+
+    col_map, col_details = st.columns([2, 1])
+    diagnostic_gps = []
+
+    with col_map:
+        m = folium.Map(location=[46.67, -1.42], zoom_start=7, tiles="OpenStreetMap")
+        for _, row in df_courses.iterrows():
+            if filtre_type != "Toutes les courses" and row['Catégorie'] != filtre_type:
+                continue
+            if pd.isna(row['Date_dt']):
+                continue
+            course_d = row['Date_dt'].date()
+            if not (start_date <= course_d <= end_date):
+                continue
+
+            nom_c = str(row['Nom de la course'])
+            c_key = str(row['Course_Key'])
+            inscrits_df = df_participations[
+                (df_participations['Course_Key'] == c_key) &
+                (df_participations['Annee'] == row['Annee'])
+            ]
+            nb_inscrits = len(inscrits_df)
+            if filtre_inscrits and nb_inscrits == 0:
+                continue
+
+            lat, lon, source_geo = get_coords_expert(row['Lieu'], row=row)
+            diagnostic_gps.append({
+                "Course": row['Label_Unique'],
+                "Lieu saisi": row['Lieu'],
+                "Statut GPS": source_geo,
+                "Latitude": round(lat, 4) if lat else None,
+                "Longitude": round(lon, 4) if lon else None
+            })
+
+            if lat and lon:
+                rng = random.Random(str(row['Label_Unique']))
+                lat += rng.uniform(-0.004, 0.004)
+                lon += rng.uniform(-0.004, 0.004)
+
+                icon_color = "red" if nb_inscrits > 0 else "blue"
+                icon_name, icon_prefix = get_icon_details(row['Catégorie'])
+                popup_html = (
+                    f"<div style='font-family:sans-serif; width:180px;'>"
+                    f"<b>{html.escape(nom_c)}</b><br>"
+                    f"📅 {row['Date']}<br>📍 {row['Lieu']}<br>"
+                    f"🏃 {row['Catégorie']}<br><small>{row['Détail']}</small><br>"
+                    f"<b>👥 Inscrits : {nb_inscrits}</b></div>"
                 )
-                fig_map.update_geos(fitbounds="locations", visible=False)
-                fig_map.update_layout(margin={"r": 0, "t": 10, "l": 0, "b": 0}, height=460)
-                st.plotly_chart(fig_map, width="stretch")
-            except Exception as e:
-                st.warning(f"Carte temporairement indisponible : {e}")
+                folium.Marker(
+                    location=[lat, lon],
+                    popup=folium.Popup(popup_html, max_width=220),
+                    tooltip=f"{row['Label_Unique']} ({row['Date']})",
+                    name=str(row['Label_Unique']),
+                    icon=folium.Icon(color=icon_color, icon=icon_name, prefix=icon_prefix)
+                ).add_to(m)
+
+        map_data = st_folium(m, width="100%", height=580, key="map_courses_v8", returned_objects=["last_object_clicked_tooltip"])
+
+    with col_details:
+        st.write("### 📜 Palmarès de la course")
+        course_cliquee_label = None
+        if map_data and map_data.get("last_object_clicked_tooltip"):
+            course_cliquee_label = map_data["last_object_clicked_tooltip"].rsplit(" (", 1)[0].strip()
+
+        if not course_cliquee_label:
+            st.info("👈 Clique sur un marqueur de la carte pour afficher la liste des participants.")
+        else:
+            infos_matches = df_courses[df_courses["Label_Unique"] == course_cliquee_label]
+            if infos_matches.empty:
+                c_nom_clean = course_cliquee_label.rsplit(" (", 1)[0].strip()
+                infos_matches = df_courses[df_courses["Nom de la course"] == c_nom_clean]
+
+            if not infos_matches.empty:
+                infos_selected = infos_matches.iloc[0]
+                st.markdown(f"**Événement :** {infos_selected['Label_Unique']}")
+                c_key = normalize_course_key(infos_selected['Nom de la course'])
+                inscrits_course = df_participations[
+                    (df_participations["Course_Key"] == c_key) &
+                    (df_participations["Annee"] == infos_selected["Annee"])
+                ]
+                if inscrits_course.empty:
+                    st.warning("Aucun Raid Dingue n'est encore annoncé pour cette course.")
+                    st.write(f"🔗 [🙋‍♂️ J'y vais : {infos_selected['Nom de la course']}](?course={urllib.parse.quote(str(infos_selected['Label_Unique']))})")
+                else:
+                    st.success(f"👥 {len(inscrits_course)} participant(s)")
+                    inscrits_course = inscrits_course.sort_values(by="Km_Calc", ascending=False)
+                    disp_cols_c = [c for c in ["Nom_Membre", "Distance", "Resultat"] if c in inscrits_course.columns]
+                    st.dataframe(inscrits_course[disp_cols_c].astype(str), hide_index=True, width="stretch")
+
+    if diagnostic_gps:
+        df_diag = pd.DataFrame(diagnostic_gps)
+        non_places = df_diag[df_diag["Latitude"].isna()]
+        with st.expander(f"🛠️ Contrôle GPS des courses ({len(df_diag) - len(non_places)}/{len(df_diag)} placées sur la carte)", expanded=False):
+            if not non_places.empty:
+                st.warning(f"⚠️ **{len(non_places)} course(s)** n'ont pas pu être placées (ex : lieu marqué `??` ou ville introuvable).")
+            st.caption("💡 Astuce : pour forcer la position exacte d'un départ, ajoute une colonne **GPS** dans Google Sheets (ex : `46.6705, -1.4265`).")
+            st.dataframe(df_diag, hide_index=True, width="stretch")
 
 # ==============================================================================
 # TAB 6 : FICHE MEMBRE (AVEC BADGES CLUB)
@@ -1263,57 +1488,87 @@ with tab_stats_glob:
                     st.plotly_chart(fig_v, width="stretch")
                 except Exception as e:
                     st.warning(f"Carte indisponible : {e}")
-
+                    
 # ==============================================================================
-# TAB 9 : PROPOSER L'AJOUT D'UNE COURSE
+# TAB 9 : PROPOSER UNE COURSE (ÉCRITURE SÉCURISÉE DANS L'ONGLET PROPOSITIONS)
 # ==============================================================================
 with tab_ajout:
-    st.subheader("➕ Proposer l'ajout d'une course")
-    with st.form("form_ajout_course", clear_on_submit=True):
-        col_a1, col_a2 = st.columns([2, 1])
+    st.subheader("➕ Proposer une course au calendrier")
+    st.caption(
+        "Une course manque au programme ? Propose-la ici ! "
+        "Elle sera ajoutée à la file d'attente du bureau pour validation (sans toucher aux onglets 2026/2027)."
+    )
+
+    with st.form("form_proposition_course", clear_on_submit=True):
+        col_a1, col_a2 = st.columns([1.5, 1])
         with col_a1:
-            new_nom = st.text_input("Nom de la course * (ex : Trail des Loups)")
+            prop_nom = st.text_input("Nom de la course * (ex : Trail des Loups)")
         with col_a2:
-            new_date_obj = st.date_input("Date *", format="DD/MM/YYYY")
+            prop_date = st.date_input("Date *", format="DD/MM/YYYY")
+
         col_a3, col_a4 = st.columns([1.5, 1])
         with col_a3:
-            new_lieu = st.text_input("Ville et département * (ex : CHANTONNAY (85))")
+            prop_lieu = st.text_input("Ville et département * (ex : CHANTONNAY (85))")
         with col_a4:
-            new_type = st.selectbox("Type *", ["TRAIL", "COURSE NATURE", "COURSE SUR ROUTE", "COURSE D'ORIENTATION", "RAID NATURE", "TRIATHLON", "BACKYARD", "HYROX", "AUTRE"])
+            prop_type = st.selectbox(
+                "Type *",
+                ["TRAIL", "COURSE NATURE", "COURSE SUR ROUTE", "COURSE D'ORIENTATION", "RAID NATURE", "TRIATHLON", "BACKYARD", "HYROX", "AUTRE"]
+            )
+
         col_a5, col_a6 = st.columns([1.5, 1])
         with col_a5:
-            new_detail = st.text_input("Distances / Détails (ex : 10, 20 ou 35 km)")
+            prop_detail = st.text_input("Distances / Détails (ex : 10, 20 ou 35 km)")
         with col_a6:
-            new_date_inscr = st.text_input("Ouverture inscriptions (optionnel)")
-        new_lien_web = st.text_input("Lien du site officiel (optionnel)")
+            prop_auteur = st.selectbox("Proposée par :", liste_membres) if liste_membres else st.text_input("Ton prénom et nom :")
 
-        if st.form_submit_button("✅ Enregistrer la course", width="stretch"):
-            if not new_nom.strip() or not new_lieu.strip():
-                st.error("⚠️ Renseigne au minimum le **Nom** et le **Lieu**.")
+        prop_lien = st.text_input("Lien du site officiel ou Klikego / Chrono-Start (optionnel)")
+
+        if st.form_submit_button("✅ Envoyer la proposition", width="stretch"):
+            if not prop_nom.strip() or not prop_lieu.strip():
+                st.error("⚠️ Merci de renseigner au minimum le **Nom** et le **Lieu** de la course.")
             else:
-                onglet_cible = "2027" if str(new_date_obj.year) == "2027" else "2026"
-                date_str_fr = new_date_obj.strftime("%d/%m/%Y")
+                new_prop = {
+                    "Horodatage": datetime.now().strftime("%d/%m/%Y %H:%M"),
+                    "Propose_Par": str(prop_auteur).strip(),
+                    "Date": prop_date.strftime("%d/%m/%Y"),
+                    "Nom_Course": prop_nom.strip(),
+                    "Lieu": prop_lieu.strip().upper(),
+                    "Type": prop_type,
+                    "Details": prop_detail.strip(),
+                    "Lien_Web": prop_lien.strip(),
+                    "Statut": "À valider"
+                }
                 try:
-                    df_exist = conn.read(worksheet=onglet_cible, ttl=0)
-                    row_dict = {}
-                    for c in df_exist.columns:
-                        cl = str(c).strip().lower()
-                        if cl == "date": row_dict[c] = date_str_fr
-                        elif "nom" in cl: row_dict[c] = new_nom.strip()
-                        elif "type" in cl: row_dict[c] = new_type
-                        elif "lieu" in cl: row_dict[c] = new_lieu.strip().upper()
-                        elif "détail" in cl or "detail" in cl: row_dict[c] = new_detail.strip()
-                        elif "inscription" in cl: row_dict[c] = new_date_inscr.strip()
-                        elif "web" in cl or "url" in cl: row_dict[c] = new_lien_web.strip()
-                        elif cl == "lien": row_dict[c] = "Lien d'inscription" if new_lien_web.strip() else ""
-                        else: row_dict[c] = ""
-                    conn.update(worksheet=onglet_cible, data=pd.concat([df_exist, pd.DataFrame([row_dict])], ignore_index=True))
+                    cols_prop = ["Horodatage", "Propose_Par", "Date", "Nom_Course", "Lieu", "Type", "Details", "Lien_Web", "Statut"]
+                    try:
+                        df_prop_fresh = conn.read(worksheet="PROPOSITIONS", ttl=0)
+                        if df_prop_fresh is None or df_prop_fresh.empty:
+                            df_prop_fresh = pd.DataFrame(columns=cols_prop)
+                    except Exception:
+                        df_prop_fresh = pd.DataFrame(columns=cols_prop)
+
+                    df_prop_upd = pd.concat([df_prop_fresh, pd.DataFrame([new_prop])], ignore_index=True)
+                    conn.update(worksheet="PROPOSITIONS", data=df_prop_upd)
                     st.cache_data.clear()
-                    st.success(f"🎉 **{new_nom.strip()}** ({date_str_fr}) ajoutée dans **{onglet_cible}** !")
+                    st.success(f"🎉 Merci ! **{prop_nom.strip()}** ({prop_date.strftime('%d/%m/%Y')}) a bien été transmise au bureau.")
                     st.rerun()
                 except Exception as e:
-                    st.error(f"Erreur d'enregistrement : {e}")
+                    st.error(f"Erreur lors de l'enregistrement dans PROPOSITIONS : {e}")
 
+    # Affichage des propositions déjà envoyées pour éviter les doublons
+    st.divider()
+    st.markdown("#### 📋 Propositions déjà en attente")
+    try:
+        df_props_view = conn.read(worksheet="PROPOSITIONS", ttl=60)
+        if df_props_view is not None and not df_props_view.empty:
+            df_props_view = df_props_view.dropna(how="all")
+            disp_cols_p = [c for c in ["Date", "Nom_Course", "Lieu", "Type", "Details", "Propose_Par", "Statut"] if c in df_props_view.columns]
+            st.dataframe(df_props_view[disp_cols_p].astype(str), hide_index=True, width="stretch")
+        else:
+            st.info("Aucune proposition en attente pour le moment.")
+    except Exception:
+        st.caption("ℹ️ Crée l'onglet `PROPOSITIONS` dans Google Sheets pour activer le suivi des propositions.")
+        
 # ==============================================================================
 # 8. PIED DE PAGE : FRISE DES SPORTS
 # ==============================================================================
