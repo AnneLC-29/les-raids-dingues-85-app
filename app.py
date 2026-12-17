@@ -500,6 +500,7 @@ def load_all_data():
                 elif any(m in cl for m in ['affiche', 'image', 'poster', 'visuel']):
                     col_map[c] = 'Affiche'
             df_tmp = df_tmp.rename(columns=col_map)
+            df_tmp = df_tmp.loc[:, ~df_tmp.columns.duplicated()].copy()
             if 'Nom de la course' in df_tmp.columns:
                 df_tmp = df_tmp[df_tmp['Nom de la course'].notna()].copy()
                 df_tmp = df_tmp[~df_tmp['Nom de la course'].astype(str).str.strip().isin(['', '#N/A', 'nan'])].copy()
@@ -510,6 +511,7 @@ def load_all_data():
             pass
 
     if dfs_courses:
+        dfs_courses = [d.loc[:, ~d.columns.duplicated()].copy() for d in dfs_courses]
         df_c = pd.concat(dfs_courses, ignore_index=True)
     else:
         df_c = pd.DataFrame(columns=['Date', 'Nom de la course', 'Catégorie', 'Lieu', 'Département', 'Détail', 'Date inscription', 'Lien', 'Lien Web', 'Affiche'])
