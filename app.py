@@ -1537,19 +1537,51 @@ with tab_membre:
         )
 
 # ==============================================================================
-# TAB 7 : CLASSEMENT KILOMÉTRIQUE (AVEC PODIUM & SURLIGNAGE FEMMES)
+# TAB 7 : CLASSEMENT KILOMÉTRIQUE (FINISHERS UNIQUEMENT + SÉLECTEUR SAISON)
 # ==============================================================================
 with tab_classement:
-    st.subheader(f"🏆 Classement Kilométrique ({titre_annees})")
-    if df_participations.empty:
-        st.info("Aucune participation sur la saison sélectionnée.")
+    col_km_title, col_km_saison, col_km_metric = st.columns([2, 1.5, 1])
+
+    with col_km_saison:
+        choix_saison_km = st.radio(
+            "Saison :",
+            ["Toutes (2026 & 2027)", "2026", "2027"],
+            horizontal=True,
+            key="radio_saison_km"
+        )
+
+    if choix_saison_km == "2026":
+        df_km_base = df_participations_all[df_participations_all['Annee'] == '2026'].copy()
+        titre_km = "2026"
+    elif choix_saison_km == "2027":
+        df_km_base = df_participations_all[df_participations_all['Annee'] == '2027'].copy()
+        titre_km = "2027"
     else:
-        df_rank = df_participations.groupby('Nom_Membre', as_index=False).agg(
+        df_km_base = df_participations_all.copy()
+        titre_km = "2026 & 2027"
+
+    # Filtre strict : uniquement les kilomètres réellement parcourus
+    mots_valides = ['terminé', 'termine', 'finisher']
+    df_finishers = df_km_base[
+        df_km_base['Statut'].astype(str).str.strip().str.lower().isin(mots_valides)
+    ].copy()
+
+    total_km_club = df_finishers['Km_Calc'].sum() if not df_finishers.empty else 0.0
+
+    with col_km_title:
+        st.subheader(f"🏆 Classement Kilométrique ({titre_km})")
+    with col_km_metric:
+        st.metric("Total club (Finishers)", f"{total_km_club:.1f} km")
+
+    if df_finishers.empty:
+        st.info("Aucun membre n'a encore le statut 'Terminé' ou 'Finisher' sur cette saison. Les kilomètres ne sont pas encore comptabilisés.")
+    else:
+        df_rank = df_finishers.groupby('Nom_Membre', as_index=False).agg(
             Courses=('Nom_Course', 'count'),
             Km_Total=('Km_Calc', 'sum')
         ).sort_values(by=['Km_Total', 'Courses'], ascending=[False, False]).reset_index(drop=True)
 
-        # Récupération du sexe (H / F) depuis sexe_dict (chargé depuis l'onglet MEMBRES)
+        # Récupération du sexe (H / F) depuis sexe_dict
         sexe_map = {'H': '👨 Homme', 'F': '👩 Femme'}
         df_rank['Sexe'] = df_rank['Nom_Membre'].apply(
             lambda m: sexe_map.get(sexe_dict.get(strip_accents(m), ''), '❓ Non renseigné')
@@ -1559,10 +1591,9 @@ with tab_classement:
         df_rank.insert(0, 'Rang', [podium.get(i, str(i)) for i in range(1, len(df_rank) + 1)])
         df_rank['Km_Total'] = df_rank['Km_Total'].round(1)
 
-        # Réorganisation propre des colonnes
         df_rank_disp = df_rank[['Rang', 'Nom_Membre', 'Sexe', 'Courses', 'Km_Total']].rename(columns={
             'Nom_Membre': 'Membre',
-            'Courses': 'Nb Courses',
+            'Courses': 'Nb Courses Terminées',
             'Km_Total': 'Distance Totale (km)'
         })
 
@@ -1610,20 +1641,41 @@ with tab_stats_glob:
             st.write("#### 👥 Participants & Km par course")
             st.dataframe(df_manif, hide_index=True, width="stretch")
 
+            st.write("#### 🗺️ Carte des départements visités")
             if not df_depts.empty:
                 try:
                     geojson_d = load_geojson_depts()
-                    fig_v = px.choropleth(
-                        df_depts, geojson=geojson_d, locations='Code_Dept',
-                        featureidkey='properties.code', color='Nombre de courses',
-                        hover_name='Lieu des courses', color_continuous_scale='Reds'
-                    )
-                    fig_v.update_geos(center={"lat": 46.6, "lon": 2.2}, projection_scale=5.2, visible=False)
-                    fig_v.update_layout(margin={"r": 0, "t": 10, "l": 0, "b": 0}, height=380, coloraxis_showscale=False)
-                    st.plotly_chart(fig_v, width="stretch")
+                    m_depts = folium.Map(location=[46.5, 2.0], zoom_start=5, tiles="OpenStreetMap")
+                    depts_visites = set(df_depts['Code_Dept'].dropna().astype(str).str.zfill(2).tolist())
+
+                    def style_depts(feature):
+                        code_prop = str(feature['properties'].get('code', feature['properties'].get('code_dept', ''))).strip().zfill(2)
+                        if code_prop in depts_visites:
+                            return {
+                                'fillColor': '#2563eb',
+                                'color': '#1d4ed8',
+                                'weight': 1.5,
+                                'fillOpacity': 0.65
+                            }
+                        return {
+                            'fillColor': '#f1f5f9',
+                            'color': '#cbd5e1',
+                            'weight': 0.5,
+                            'fillOpacity': 0.2
+                        }
+
+                    folium.GeoJson(
+                        geojson_d,
+                        style_function=style_depts,
+                        tooltip=folium.GeoJsonTooltip(fields=['code', 'nom'], aliases=['Dept:', 'Nom:'])
+                    ).add_to(m_depts)
+
+                    st_folium(m_depts, width="100%", height=380, key="map_depts_visited_v6")
                 except Exception as e:
-                    st.warning(f"Carte indisponible : {e}")
-                    
+                    st.warning(f"Erreur d'affichage de la carte : {e}")
+            else:
+                st.info("Aucun département visité à date sur cette sélection.")
+                
 # ==============================================================================
 # TAB 9 : PROPOSER UNE COURSE (ÉCRITURE SÉCURISÉE DANS L'ONGLET PROPOSITIONS)
 # ==============================================================================
